@@ -1,0 +1,20 @@
+Fusion Data Cleaner Processing History
+========================================
+
+Original File: Fusion Items (1).xlsx
+Processed At: 2026-08-13 14:29:48
+
+Rows: 2311
+Columns: 16
+
+Filled Cells:
+Fusion Itemname: 4516
+Fusion Size: 3252
+Fusion Color: 0
+Fusion Local/IMP: 0
+Fusion Brand: 4622
+
+Untouched Fields:
+Fusion Part
+Fusion Specification
+Fusion Others

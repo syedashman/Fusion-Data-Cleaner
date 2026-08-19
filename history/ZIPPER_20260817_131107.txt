@@ -1,0 +1,19 @@
+Fusion Data Cleaner Processing History
+========================================
+
+Original File: ZIPPER.xlsx
+Processed At: 2026-08-17 13:11:07
+
+Rows: 467
+Columns: 11
+
+Filled Cells:
+Fusion Itemname: 467
+Fusion Size: 467
+Fusion Color: 467
+Fusion Part: 0
+Fusion Brand: 0
+Fusion Others: 0
+
+Disabled Field:
+Fusion Specification

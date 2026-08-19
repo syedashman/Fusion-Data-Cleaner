@@ -1,0 +1,20 @@
+Fusion Data Cleaner Processing History
+========================================
+
+Original File: unsaved fusion data.xlsx
+Processed At: 2026-08-11 15:51:07
+
+Rows: 13
+Columns: 19
+
+Filled Cells:
+Fusion Itemname: 13
+Fusion Size: 13
+Fusion Color: 6
+Fusion Local/IMP: 13
+Fusion Brand: 13
+
+Untouched Fields:
+Fusion Part
+Fusion Specification
+Fusion Others

@@ -1,0 +1,19 @@
+Fusion Data Cleaner Processing History
+========================================
+
+Original File: Fusion Items THREADS.xlsx
+Processed At: 2026-08-19 15:39:35
+
+Rows: 2311
+Columns: 16
+
+Filled Cells:
+Fusion Itemname: 3966
+Fusion Size: 3966
+Fusion Color: 3966
+Fusion Part: 3966
+Fusion Brand: 3966
+Fusion Others: 3966
+
+Disabled Field:
+Fusion Specification

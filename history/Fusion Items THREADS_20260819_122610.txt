@@ -1,0 +1,19 @@
+Fusion Data Cleaner Processing History
+========================================
+
+Original File: Fusion Items THREADS.xlsx
+Processed At: 2026-08-19 12:26:10
+
+Rows: 2311
+Columns: 16
+
+Filled Cells:
+Fusion Itemname: 2770
+Fusion Size: 2770
+Fusion Color: 2770
+Fusion Part: 2770
+Fusion Brand: 2770
+Fusion Others: 2770
+
+Disabled Field:
+Fusion Specification
