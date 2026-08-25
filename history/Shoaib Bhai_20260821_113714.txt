@@ -1,0 +1,19 @@
+Fusion Data Cleaner Processing History
+========================================
+
+Original File: Shoaib Bhai.xlsx
+Processed At: 2026-08-21 11:37:14
+
+Rows: 121
+Columns: 15
+
+Filled Cells:
+Fusion Itemname: 0
+Fusion Size: 34
+Fusion Color: 53
+Fusion Part: 68
+Fusion Brand: 0
+Fusion Others: 39
+
+Disabled Field:
+Fusion Specification

@@ -1,30 +1,134 @@
-python
 """
 Fusion Data Cleaner
-Color extraction engine.
+Universal Color Extraction Engine
 
-Extracts the most likely color information from ITEMNAME.
-If no color is detected, returns an empty string.
+Rules:
+- Compound colors remain together:
+    GOLDEN BRASS
+    ANTIQUE SILVER
+    GUN METAL
+    LIGHT BLUE
+    AUTHENTIC WHITE
+    SHINNY SILVER
+
+- Slash colors remain one complete Fusion Color:
+    WHITE/BLUE
+        -> WHITE / BLUE
+
+    WHITE / BLACK
+        -> WHITE / BLACK
+
+    ANTIQUE SILVER/BLACK
+        -> ANTIQUE SILVER / BLACK
+
+- Reference spellings are preserved where required.
+
+- If no valid color is detected:
+    return ""
+
+The processor converts the empty result to exact "NIL".
 """
 
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Any
 
 
-# ------------------------------------------------------------
-# COLOR DICTIONARY
-# ------------------------------------------------------------
+# ============================================================
+# REFERENCE / KNOWN COMPOUND COLORS
+# ============================================================
 
+# IMPORTANT:
+# Long / specific phrases belong here.
+#
+# This list is NOT intended to mean that these are the only possible
+# colors forever. It provides the known Fusion/reference vocabulary
+# plus common apparel / trims / hardware color and finish phrases.
+#
+# Longest phrases are matched before shorter colors.
 COLOR_PATTERNS: list[str] = [
-    # Multi-word / compound colors first
+
+    # --------------------------------------------------------
+    # Supplied filled-reference values
+    # --------------------------------------------------------
+
+    "AUTHENTIC WHITE",
+
     "GOLDEN BRASS",
     "ANTIQUE BRASS",
+    "ANTIQUE SILVER",
+
+    "SHINNY SILVER",
+    "SHINY SILVER",
+
+    "GUN METAL",
+    "GUNMETAL",
+
+    "BRIGHT RED",
+    "LIGHT BLUE",
+
+    # These appear in the supplied reference as complete values.
+    "WHITE BLACK",
+    "BLACK WHITE",
+
+    # --------------------------------------------------------
+    # Metal / hardware / finish colors
+    # --------------------------------------------------------
+
     "ANTIQUE COPPER",
+    "ANTIQUE GOLD",
+    "ANTIQUE NICKEL",
+    "ANTIQUE BRONZE",
+
     "BRIGHT COPPER",
+    "BRIGHT SILVER",
+    "BRIGHT GOLD",
+    "BRIGHT NICKEL",
+
+    "DULL NICKEL",
+    "DULL SILVER",
+    "DULL GOLD",
+
+    "MATT SILVER",
+    "MATTE SILVER",
+    "MATT GOLD",
+    "MATTE GOLD",
+    "MATT BLACK",
+    "MATTE BLACK",
+    "MATT NICKEL",
+    "MATTE NICKEL",
+
+    "POLISHED SILVER",
+    "POLISHED GOLD",
+    "POLISHED NICKEL",
+
+    "BURNISHED TIN",
+    "BURNISHED BRASS",
+    "BURNISHED COPPER",
+
     "COPPER OXIDE",
+    "OXIDE COPPER",
+
+    "TIN BRASS",
+    "COPPER TIN",
+
+    "NICKEL SILVER",
+    "SILVER WORN",
+    "WORN SILVER",
+
     "ROSE GOLD",
+    "ROSE COPPER",
+
+    "ORANGE GOLD",
+    "LIGHT GOLD",
+
+    "JAPAN BRONZE",
+
+    # --------------------------------------------------------
+    # Blue family
+    # --------------------------------------------------------
+
     "LIGHT BLUE",
     "DARK BLUE",
     "ROYAL BLUE",
@@ -32,150 +136,402 @@ COLOR_PATTERNS: list[str] = [
     "BABY BLUE",
     "SKY BLUE",
     "POWDER BLUE",
+    "STEEL BLUE",
+    "OCEAN BLUE",
+    "MEDIUM BLUE",
+
+    # --------------------------------------------------------
+    # Green family
+    # --------------------------------------------------------
+
     "LIGHT GREEN",
     "DARK GREEN",
     "FOREST GREEN",
     "OLIVE GREEN",
     "MINT GREEN",
+    "BOTTLE GREEN",
+    "ARMY GREEN",
+    "MEDIUM GREEN",
+
+    # --------------------------------------------------------
+    # Grey / Gray
+    # --------------------------------------------------------
+
     "LIGHT GREY",
     "DARK GREY",
+    "MEDIUM GREY",
+    "CHARCOAL GREY",
+
     "LIGHT GRAY",
     "DARK GRAY",
-    "CHARCOAL GREY",
+    "MEDIUM GRAY",
     "CHARCOAL GRAY",
+
+    # --------------------------------------------------------
+    # Pink
+    # --------------------------------------------------------
+
     "LIGHT PINK",
     "DARK PINK",
     "HOT PINK",
     "DUSTY PINK",
+    "BABY PINK",
+    "MEDIUM PINK",
+
+    # --------------------------------------------------------
+    # Brown
+    # --------------------------------------------------------
+
     "LIGHT BROWN",
     "DARK BROWN",
+    "MEDIUM BROWN",
     "CHOCOLATE BROWN",
-    "DARK RED",
+
+    # --------------------------------------------------------
+    # Red
+    # --------------------------------------------------------
+
     "LIGHT RED",
+    "DARK RED",
+    "MEDIUM RED",
     "BRIGHT RED",
     "BURGUNDY RED",
-    "BRIGHT SILVER",
-    "MATTE BLACK",
-    "JET BLACK",
+
+    # --------------------------------------------------------
+    # White / Black
+    # --------------------------------------------------------
+
     "OFF WHITE",
     "OFF-WHITE",
     "IVORY WHITE",
     "OPTICAL WHITE",
+    "AUTHENTIC WHITE",
 
+    "JET BLACK",
+    "MATT BLACK",
+    "MATTE BLACK",
+
+    # --------------------------------------------------------
+    # Other useful compound shades
+    # --------------------------------------------------------
+
+    "DARK NAVY",
+    "LIGHT NAVY",
+
+    "DARK MAROON",
+    "LIGHT MAROON",
+
+    "DARK BEIGE",
+    "LIGHT BEIGE",
+
+    "DARK KHAKI",
+    "LIGHT KHAKI",
+
+    "DARK OLIVE",
+    "LIGHT OLIVE",
+
+    "DARK PURPLE",
+    "LIGHT PURPLE",
+
+    "DARK YELLOW",
+    "LIGHT YELLOW",
+
+    "DARK ORANGE",
+    "LIGHT ORANGE",
+
+    # --------------------------------------------------------
     # Single colors
+    # --------------------------------------------------------
+
     "BLACK",
     "WHITE",
+
     "RED",
     "BLUE",
     "GREEN",
     "YELLOW",
+
     "ORANGE",
     "PURPLE",
     "VIOLET",
     "PINK",
+
     "BROWN",
+
     "GREY",
     "GRAY",
+
     "SILVER",
     "GOLD",
     "BRASS",
     "COPPER",
     "BRONZE",
+    "NICKEL",
+    "TIN",
+
     "NAVY",
+
     "TEAL",
     "TURQUOISE",
+
     "BEIGE",
     "CREAM",
+
     "KHAKI",
     "MAROON",
     "BURGUNDY",
+
     "MAGENTA",
     "CYAN",
+
     "LAVENDER",
     "CORAL",
+
     "TAN",
     "OLIVE",
+
     "CHARCOAL",
+
     "DENIM",
     "NATURAL",
+
+    "ECRU",
 ]
 
 
-# Longest first so "GOLDEN BRASS" wins over "BRASS".
+# ============================================================
+# COLOR OUTPUT NORMALIZATION
+# ============================================================
+
+COLOR_NORMALIZATION: dict[str, str] = {
+
+    # Alternate compact spelling
+    "GUNMETAL": "GUN METAL",
+
+    # Keep one canonical OFF WHITE format
+    "OFF-WHITE": "OFF WHITE",
+
+    # Gray -> Grey
+    "GRAY": "GREY",
+    "LIGHT GRAY": "LIGHT GREY",
+    "DARK GRAY": "DARK GREY",
+    "MEDIUM GRAY": "MEDIUM GREY",
+    "CHARCOAL GRAY": "CHARCOAL GREY",
+}
+
+
+# ============================================================
+# INVALID / MISSING OUTPUT VALUES
+# ============================================================
+
+INVALID_COLOR_VALUES = {
+    "",
+    "N",
+    "NA",
+    "N/A",
+    "N.A",
+    "N.A.",
+    "NI",
+    "NIL",
+    "NIN",
+    "NAL",
+    "NULL",
+    "NONE",
+    "NAN",
+}
+
+
+# ============================================================
+# SORT VOCABULARY
+# ============================================================
+
 _SORTED_PATTERNS = sorted(
-    set(COLOR_PATTERNS),
+    set(
+        str(color).strip().upper()
+        for color in COLOR_PATTERNS
+        if str(color).strip()
+    ),
     key=len,
     reverse=True,
 )
 
 
-def _normalize_text(value: object) -> str:
+# ============================================================
+# BASIC HELPERS
+# ============================================================
+
+def _normalize_text(value: Any) -> str:
     """
-    Convert an arbitrary cell value into clean uppercase text.
+    Convert arbitrary Excel / dataframe values into clean uppercase text.
     """
+
     if value is None:
         return ""
 
-    text = str(value).strip()
+    try:
+        text = str(value).strip()
+    except Exception:
+        return ""
 
     if not text:
         return ""
 
-    if text.lower() in {"nan", "none", "null"}:
+    if text.upper() in {
+        "NAN",
+        "NONE",
+        "NULL",
+    }:
         return ""
 
-    # Normalize repeated whitespace.
-    text = re.sub(r"\s+", " ", text)
+    # Normalize unicode dashes.
+    text = text.replace("–", "-")
+    text = text.replace("—", "-")
+    text = text.replace("−", "-")
 
-    return text.upper()
+    # Normalize repeated spaces.
+    text = re.sub(
+        r"\s+",
+        " ",
+        text,
+    )
+
+    return text.upper().strip()
 
 
-def extract_color(value: object) -> str:
+def _normalize_color_name(
+    color: str,
+) -> str:
     """
-    Extract color information from ITEMNAME.
+    Normalize a recognized Fusion Color while preserving intended
+    reference wording.
+    """
+
+    value = _normalize_text(color)
+
+    if not value:
+        return ""
+
+    value = COLOR_NORMALIZATION.get(
+        value,
+        value,
+    )
+
+    return value
+
+
+def is_invalid_color(
+    value: Any,
+) -> bool:
+    """
+    Check whether a value is an invalid/missing color representation.
+
+    Examples treated as missing:
+        ""
+        N
+        NI
+        NIL
+        NIN
+        NAL
+        NA
+        N/A
+        NONE
+        NULL
+        NAN
+    """
+
+    normalized = _normalize_text(value)
+
+    return normalized in INVALID_COLOR_VALUES
+
+
+# ============================================================
+# COLOR REGEX
+# ============================================================
+
+def _phrase_regex(
+    phrase: str,
+) -> str:
+    """
+    Create a flexible regex for one color phrase.
 
     Examples:
 
-        ZIPPER Y-369 GOLDEN BRASS 6.3 INCH [GAP ON WOMEN]
-        -> GOLDEN BRASS
+        OFF WHITE
+        matches:
+            OFF WHITE
+            OFF   WHITE
+            OFF-WHITE
 
-        SHANK BUTTON 30L ANTIQUE COPPER (GY33)
-        -> ANTIQUE COPPER
-
-        BUTTON JI-JB-004 COL 28 WITH SILVER NAIL
-        -> SILVER
-
-        PRODUCT WITHOUT A COLOR
-        -> ""
-
-    The function deliberately returns an empty string instead of NaN
-    when no color is detected.
+        GUN METAL
+        matches:
+            GUN METAL
+            GUN   METAL
     """
 
-    text = _normalize_text(value)
+    normalized = _normalize_text(phrase)
 
-    if not text:
-        return ""
+    words = re.split(
+        r"[\s-]+",
+        normalized,
+    )
 
-    # Remove bracketed brand / department sections only when useful.
-    # This prevents a color-like word inside metadata from becoming
-    # the extracted product color.
-    cleaned = re.sub(r"\[[^\]]*\]", " ", text)
-    cleaned = re.sub(r"\([^)]*\)", " ", cleaned)
+    escaped = [
+        re.escape(word)
+        for word in words
+        if word
+    ]
 
-    # Normalize separators to spaces while keeping letters/numbers.
-    searchable = re.sub(r"[/,_;|]+", " ", cleaned)
-    searchable = re.sub(r"\s+", " ", searchable).strip()
+    # Allow spaces / hyphens between words.
+    return r"[-\s]+".join(
+        escaped
+    )
 
-    matches: list[tuple[int, int, str]] = []
+
+# ============================================================
+# FIND COLOR MATCHES
+# ============================================================
+
+def _find_color_matches(
+    text: str,
+) -> list[tuple[int, int, str]]:
+    """
+    Return recognized, non-overlapping color matches.
+
+    The longest phrase wins when phrases overlap.
+
+    Example:
+        DARK BLUE
+
+    gives:
+        DARK BLUE
+
+    not:
+        BLUE
+    """
+
+    candidates: list[
+        tuple[int, int, str]
+    ] = []
 
     for color in _SORTED_PATTERNS:
-        pattern = rf"(?<![A-Z]){re.escape(color)}(?![A-Z])"
 
-        match = re.search(pattern, searchable)
+        phrase_pattern = _phrase_regex(
+            color
+        )
 
-        if match:
-            matches.append(
+        pattern = (
+            rf"(?<![A-Z0-9])"
+            rf"{phrase_pattern}"
+            rf"(?![A-Z0-9])"
+        )
+
+        for match in re.finditer(
+            pattern,
+            text,
+            flags=re.IGNORECASE,
+        ):
+
+            candidates.append(
                 (
                     match.start(),
                     match.end(),
@@ -183,22 +539,302 @@ def extract_color(value: object) -> str:
                 )
             )
 
+    # First by position.
+    # If same start, longest match first.
+    candidates.sort(
+        key=lambda item: (
+            item[0],
+            -(item[1] - item[0]),
+        )
+    )
+
+    selected: list[
+        tuple[int, int, str]
+    ] = []
+
+    for candidate in candidates:
+
+        start, end, _ = candidate
+
+        overlaps = any(
+            not (
+                end <= selected_start
+                or start >= selected_end
+            )
+            for (
+                selected_start,
+                selected_end,
+                _,
+            ) in selected
+        )
+
+        if overlaps:
+            continue
+
+        selected.append(
+            candidate
+        )
+
+    selected.sort(
+        key=lambda item: item[0]
+    )
+
+    return selected
+
+
+# ============================================================
+# SLASH COLOR EXTRACTION
+# ============================================================
+
+def _extract_slash_color_group(
+    text: str,
+    matches: list[tuple[int, int, str]],
+) -> str:
+    """
+    Preserve slash-separated colors as one Fusion Color.
+
+    Examples:
+
+        WHITE/BLUE
+            -> WHITE / BLUE
+
+        WHITE / BLACK
+            -> WHITE / BLACK
+
+        DARK BLUE/WHITE
+            -> DARK BLUE / WHITE
+
+        ANTIQUE SILVER/BLACK
+            -> ANTIQUE SILVER / BLACK
+
+        WHITE/BLUE/BLACK
+            -> WHITE / BLUE / BLACK
+    """
+
+    if len(matches) < 2:
+        return ""
+
+    best_group: list[
+        tuple[int, int, str]
+    ] = []
+
+    for index in range(
+        len(matches)
+    ):
+
+        group = [
+            matches[index]
+        ]
+
+        previous_end = matches[index][1]
+
+        for next_match in matches[
+            index + 1:
+        ]:
+
+            separator = text[
+                previous_end:
+                next_match[0]
+            ]
+
+            # Color chain continues ONLY when source has slash.
+            if re.fullmatch(
+                r"\s*/\s*",
+                separator,
+            ):
+
+                group.append(
+                    next_match
+                )
+
+                previous_end = next_match[1]
+
+            else:
+                break
+
+        if len(group) > len(
+            best_group
+        ):
+            best_group = group
+
+    if len(best_group) < 2:
+        return ""
+
+    result: list[str] = []
+
+    for item in best_group:
+
+        color = _normalize_color_name(
+            item[2]
+        )
+
+        if (
+            color
+            and color not in result
+        ):
+            result.append(
+                color
+            )
+
+    if len(result) < 2:
+        return ""
+
+    return " / ".join(
+        result
+    )
+
+
+# ============================================================
+# MAIN EXTRACTOR
+# ============================================================
+
+def extract_color(
+    value: Any,
+) -> str:
+    """
+    Extract the most likely complete Fusion Color from ITEMNAME.
+
+    Examples:
+
+        WHITE
+            -> WHITE
+
+        GOLDEN BRASS
+            -> GOLDEN BRASS
+
+        GUN METAL
+            -> GUN METAL
+
+        AUTHENTIC WHITE
+            -> AUTHENTIC WHITE
+
+        SHINNY SILVER
+            -> SHINNY SILVER
+
+        WHITE/BLUE
+            -> WHITE / BLUE
+
+        WHITE / BLUE
+            -> WHITE / BLUE
+
+        ANTIQUE SILVER/BLACK
+            -> ANTIQUE SILVER / BLACK
+
+        DARK BLUE/WHITE/BLACK
+            -> DARK BLUE / WHITE / BLACK
+
+    If no valid color is detected:
+        -> ""
+    """
+
+    text = _normalize_text(
+        value
+    )
+
+    if not text:
+        return ""
+
+    # --------------------------------------------------------
+    # Do not detect colors inside brand/customer metadata.
+    #
+    # Example:
+    #     ZIPPER ... [BLUE OCEAN COMPANY]
+    #
+    # should not automatically become BLUE merely because the
+    # business/customer metadata contains that word.
+    # --------------------------------------------------------
+
+    cleaned = re.sub(
+        r"\[[^\]]*\]",
+        " ",
+        text,
+    )
+
+    cleaned = re.sub(
+        r"\([^)]*\)",
+        " ",
+        cleaned,
+    )
+
+    cleaned = re.sub(
+        r"\s+",
+        " ",
+        cleaned,
+    ).strip()
+
+    if not cleaned:
+        return ""
+
+    # --------------------------------------------------------
+    # Find known colors.
+    # --------------------------------------------------------
+
+    matches = _find_color_matches(
+        cleaned
+    )
+
     if not matches:
         return ""
 
-    # Pick the first meaningful color appearing in ITEMNAME.
-    matches.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    # --------------------------------------------------------
+    # Highest priority:
+    # slash-separated colors.
+    # --------------------------------------------------------
 
-    return matches[0][2]
+    slash_value = _extract_slash_color_group(
+        cleaned,
+        matches,
+    )
 
+    if slash_value:
+        return slash_value
 
-def extract_color_safe(value: object) -> str:
-    """
-    Safe wrapper for dataframe processing.
-    Never raises because of an invalid cell value.
-    """
-    try:
-        return extract_color(value)
-    except Exception:
+    # --------------------------------------------------------
+    # Otherwise first meaningful recognized compound/single color.
+    # --------------------------------------------------------
+
+    result = _normalize_color_name(
+        matches[0][2]
+    )
+
+    if is_invalid_color(
+        result
+    ):
         return ""
 
+    return result
+
+
+# ============================================================
+# SAFE WRAPPER
+# ============================================================
+
+def extract_color_safe(
+    value: Any,
+) -> str:
+    """
+    Safe dataframe / processor wrapper.
+
+    IMPORTANT:
+    This file intentionally returns "" for missing color.
+
+    processor.py converts missing values to exact:
+        NIL
+    """
+
+    try:
+
+        result = extract_color(
+            value
+        )
+
+        if is_invalid_color(
+            result
+        ):
+            return ""
+
+        return result
+
+    except Exception:
+
+        return ""

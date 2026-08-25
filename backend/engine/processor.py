@@ -1,5 +1,5 @@
 from __future__ import annotations
-
+print("### RUNNING NEW PROCESSOR VERSION - ZIPPER FIX V4 ###")
 """
 Fusion Data Cleaner - Processor
 ===============================
@@ -51,7 +51,7 @@ Fusion Size:
 
 Fusion Color:
     Uses the existing color_extractor.py when available.
-    If no color is found -> NIN.
+    If no color is found -> NIL.
 
 Fusion Part:
     Extract thread part/code.
@@ -81,7 +81,7 @@ Fusion Others:
         Fusion Part
         Fusion Brand
 
-    If nothing meaningful remains -> NIN.
+    If nothing meaningful remains -> NIL.
 
 BUTTON RULES
 ------------
@@ -149,7 +149,7 @@ except Exception:
 # CONSTANTS
 # ============================================================
 
-MISSING_VALUE = "NIN"
+MISSING_VALUE = "NIL"
 
 # Canonical output names used by the engine.
 CANONICAL_TARGET_COLUMNS = [
@@ -341,34 +341,57 @@ FALLBACK_COLORS = sorted(
 
 def is_blank(value: Any) -> bool:
     """
-    True for:
-        None
-        NaN / pandas.NA
-        empty strings
-        whitespace-only strings
-        common textual nulls
+    True for real blank / missing values.
+
+    Also treats accidental historical missing-value spellings
+    as blank so they can be corrected by the processor.
     """
 
     if value is None:
         return True
 
     if isinstance(value, str):
-        return value.strip().upper() in {
+
+        normalized = value.strip().upper()
+
+        return normalized in {
             "",
             "NAN",
             "NONE",
             "NULL",
+
+            # Correct Fusion missing value
+            "NIL",
+
+            # Historical / incorrect missing values
+            "N",
+            "NI",
+            "NA",
+            "N/A",
+            "N.A",
+            "N.A.",
+            "NIN",
+            "NAL",
         }
 
     try:
-        result = pd.isna(value)
 
-        if hasattr(result, "__len__"):
+        result = pd.isna(
+            value
+        )
+
+        if hasattr(
+            result,
+            "__len__",
+        ):
             return False
 
-        return bool(result)
+        return bool(
+            result
+        )
 
     except Exception:
+
         return False
 
 
@@ -421,16 +444,40 @@ def normalize_header(value: Any) -> str:
 
 
 def missing_if_blank(value: Any) -> str:
-    if is_blank(value):
+    """
+    Return exact NIL for every missing / invalid empty representation.
+    """
+
+    if is_blank(
+        value
+    ):
         return MISSING_VALUE
 
-    text = str(value).strip()
+    text = str(
+        value
+    ).strip()
 
-    return (
-        text
-        if text
-        else MISSING_VALUE
-    )
+    if not text:
+        return MISSING_VALUE
+
+    normalized = text.upper()
+
+    if normalized in {
+        "N",
+        "NI",
+        "NA",
+        "N/A",
+        "N.A",
+        "N.A.",
+        "NIN",
+        "NAL",
+        "NULL",
+        "NONE",
+        "NAN",
+    }:
+        return MISSING_VALUE
+
+    return text
 
 
 def _canonical_aliases(
@@ -1052,7 +1099,7 @@ def extract_thread_color(
 ) -> str:
     """
     Use project's existing color_extractor.py if available.
-    Missing -> NIN.
+    Missing -> NIL.
     """
 
     value = ""
@@ -1367,7 +1414,7 @@ def extract_thread_others(
     Keep meaningful residual description after removing already
     extracted information.
 
-    If nothing meaningful remains -> NIN.
+    If nothing meaningful remains -> NIL.
     """
 
     original = normalize_text(
@@ -1677,54 +1724,287 @@ def is_zipper_item(itemname: Any) -> bool:
 
 
 def extract_zipper_itemname(itemname: Any) -> str:
-    """ZIPPER + the 3-digit zipper code when it is present."""
+    """
+    Extract Fusion Itemname for ZIPPER.
+
+    Rules:
+    - ZIPPER YKK-398      -> ZIPPER 398
+    - ZIPPER YKK - 398    -> ZIPPER 398
+    - ZIPPER 12 CM YKK-519 -> ZIPPER 519
+    - ZIPPER 12 CM YKK - 519 -> ZIPPER 519
+    - ZIPPER 398          -> ZIPPER 398
+    - ZIPPER ... 481 ...  -> ZIPPER 481
+    - If no valid 3-digit ZIPPER code exists -> ZIPPER
+    """
+
     text = normalize_text(itemname)
-    if not is_zipper_item(text):
+
+    if not text:
         return MISSING_VALUE
-    # Only a standalone 3-digit number directly associated with ZIPPER.
-    m = re.search(r"\bZIPPER\s+(\d{3})(?!\d)", text)
-    if m:
-        return f"ZIPPER {m.group(1)}"
+
+    # ---------------------------------------------------------
+    # RULE 1 — YKK followed by a 3-digit zipper code
+    # Highest priority.
+    #
+    # Handles:
+    # YKK-398
+    # YKK - 398
+    # YKK 398
+    # YKK/398
+    # YKK:398
+    # ---------------------------------------------------------
+    match = re.search(
+        r"\bYKK\s*[-/:]?\s*(\d{3})(?!\d)",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    if match:
+        return f"ZIPPER {match.group(1)}"
+
+    # ---------------------------------------------------------
+    # RULE 2 — ZIPPER followed directly by a 3-digit code
+    #
+    # Handles:
+    # ZIPPER 398
+    # ZIPPER-398
+    # ZIPPER / 398
+    # ---------------------------------------------------------
+    match = re.search(
+        r"\bZIPPER\s*[-/:]?\s*(\d{3})(?!\d)",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    if match:
+        return f"ZIPPER {match.group(1)}"
+
+    # ---------------------------------------------------------
+    # RULE 3 — Find a standalone 3-digit code anywhere in a
+    # ZIPPER description.
+    #
+    # Examples:
+    # ZIPPER ABC 789 ...
+    # ZIPPER 12 CM ABC 481 ...
+    #
+    # IMPORTANT:
+    # Decimal measurements such as 4.25 are NOT treated as code.
+    # ---------------------------------------------------------
+    if re.search(r"\bZIPPER\b", text, flags=re.IGNORECASE):
+
+        candidates = re.finditer(
+            r"(?<![\d.])\b(\d{3})\b(?![\d.])",
+            text,
+        )
+
+        for candidate in candidates:
+            code = candidate.group(1)
+
+            return f"ZIPPER {code}"
+
+    # ---------------------------------------------------------
+    # No valid 3-digit code found
+    # ---------------------------------------------------------
     return "ZIPPER"
 
 
 def extract_zipper_size(itemname: Any) -> str:
-    """Extract measurable zipper length: CM/MM/INCH/quoted inches."""
+    """Extract and standardize measurable zipper length.
+
+    Canonical output:
+        5.3 INCH / 5.3 INCHES / 5.3" -> 5.3"
+        13.5 CM / CM 13.5             -> 13.5CM
+        17 MM / MM 17                 -> 17MM
+    """
     text = normalize_text(itemname)
     if not text:
         return MISSING_VALUE
-    patterns = [
-        r"(?<![A-Z0-9.])(\d+(?:\.\d+)?)\s*(CM|MM|INCHES|INCH)\b",
-        r"(?<![A-Z0-9.])(\d+(?:\.\d+)?)\s*(?:\"|IN\b)",
-    ]
-    for pat in patterns:
-        m = re.search(pat, text)
-        if m:
-            num=m.group(1)
-            unit=(m.group(2) if m.lastindex and m.lastindex >= 2 else 'INCH')
-            unit='INCH' if unit in {'INCHES','IN'} else unit
-            return f"{num} {unit}"
+
+    # Unit followed by a number, e.g. CM 13.5 / CM13.5.
+    # This is checked first so ZIPPER 398 CM 13.5 does not incorrectly
+    # interpret the zipper code as the size 398CM.
+    match = re.search(
+        r"(?<![A-Z0-9])(CM|MM|INCHES|INCH|IN)\s*[-:]?\s*(\d+(?:\.\d+)?)(?!\d)",
+        text,
+    )
+    if match:
+        unit = match.group(1)
+        number = match.group(2)
+        if unit in {"IN", "INCH", "INCHES"}:
+            return f'{number}"'
+        return f"{number}{unit}"
+
+    # Number followed by a unit.
+    match = re.search(
+        r"(?<![A-Z0-9.])(\d+(?:\.\d+)?)\s*(CM|MM|INCHES|INCH|IN)\b",
+        text,
+    )
+    if match:
+        number = match.group(1)
+        unit = match.group(2)
+        if unit in {"IN", "INCH", "INCHES"}:
+            return f'{number}"'
+        return f"{number}{unit}"
+
+    # Quoted inches.
+    match = re.search(r'(?<![A-Z0-9.])(\d+(?:\.\d+)?)\s*"', text)
+    if match:
+        return f'{match.group(1)}"'
+
     # Some legacy ZIPPER descriptions omit the unit, e.g.
-    # ZIPPER 560 11.0 Z1557 #5 CLOSED END.  A decimal measurement
-    # immediately after the ZIPPER/item code is still treated as size.
-    m=re.search(r"\bZIPPER(?:\s+\d{3})?\s+(\d{1,3}\.\d+)\b", text)
-    if m:
-        return m.group(1)
+    # ZIPPER 560 11.0 Z1557 #5 CLOSED END.
+    match = re.search(
+        r"\bZIPPER(?:\s*[-:]?\s*(?:YKK\s*[-:]?\s*)?\d{3})?\s+(\d{1,3}\.\d+)\b",
+        text,
+    )
+    if match:
+        return match.group(1)
+
     return MISSING_VALUE
 
 
 ZIPPER_COMPOUND_COLORS = [
-    'SHINNY SILVER','SHINY SILVER','ANTIQUE SILVER','SILVER WORN',
-    'GUN METAL','GUNMETAL','DULL NICKEL','TIN BRASS','ANTIQUE BRASS',
-    'ANTIQUE COPPER','GOLDEN BRASS','BRIGHT SILVER'
+
+    # Supplied reference
+    "AUTHENTIC WHITE",
+
+    "GOLDEN BRASS",
+    "ANTIQUE BRASS",
+    "ANTIQUE SILVER",
+
+    "SHINNY SILVER",
+    "SHINY SILVER",
+
+    "GUN METAL",
+    "GUNMETAL",
+
+    "BRIGHT RED",
+    "LIGHT BLUE",
+
+    "WHITE BLACK",
+    "BLACK WHITE",
+
+    # Additional ZIPPER / hardware finishes
+    "ANTIQUE COPPER",
+    "ANTIQUE GOLD",
+    "ANTIQUE NICKEL",
+
+    "BRIGHT COPPER",
+    "BRIGHT SILVER",
+
+    "DULL NICKEL",
+
+    "TIN BRASS",
+
+    "COPPER OXIDE",
+
+    "SILVER WORN",
+    "WORN SILVER",
+
+    "MATT SILVER",
+    "MATTE SILVER",
+
+    "MATT BLACK",
+    "MATTE BLACK",
 ]
 
-def extract_zipper_color(itemname: Any) -> str:
-    text=normalize_text(itemname)
-    for color in ZIPPER_COMPOUND_COLORS:
-        if re.search(r"(?<![A-Z])"+re.escape(color)+r"(?![A-Z])", text):
+def extract_zipper_color(
+    itemname: Any,
+) -> str:
+    """
+    Extract complete ZIPPER Fusion Color.
+
+    Priority:
+    1. Universal project color extractor.
+       This correctly preserves:
+           WHITE/BLUE
+               -> WHITE / BLUE
+
+           ANTIQUE SILVER/BLACK
+               -> ANTIQUE SILVER / BLACK
+
+           GOLDEN BRASS
+               -> GOLDEN BRASS
+
+    2. ZIPPER-specific finish fallback.
+
+    3. Nothing found -> NIL.
+    """
+
+    text = normalize_text(
+        itemname
+    )
+
+    if not text:
+        return MISSING_VALUE
+
+    # --------------------------------------------------------
+    # FIRST:
+    # Universal color engine.
+    #
+    # This MUST come before ZIPPER_COMPOUND_COLORS because
+    # otherwise:
+    #
+    # ANTIQUE SILVER/BLACK
+    #
+    # would prematurely return:
+    #
+    # ANTIQUE SILVER
+    #
+    # instead of:
+    #
+    # ANTIQUE SILVER / BLACK
+    # --------------------------------------------------------
+
+    general_color = extract_thread_color(
+        itemname
+    )
+
+    if (
+        not is_blank(general_color)
+        and normalize_text(general_color)
+        not in {
+            "",
+            "N",
+            "NI",
+            "NA",
+            "N/A",
+            "NIN",
+            "NAL",
+            "NIL",
+        }
+    ):
+        return general_color
+
+    # --------------------------------------------------------
+    # SECOND:
+    # ZIPPER-specific compound finish fallback.
+    # --------------------------------------------------------
+
+    for color in sorted(
+        ZIPPER_COMPOUND_COLORS,
+        key=len,
+        reverse=True,
+    ):
+
+        phrase_pattern = r"[-\s]+".join(
+            re.escape(part)
+            for part in normalize_text(color).replace(
+                "-",
+                " ",
+            ).split()
+        )
+
+        if re.search(
+            rf"(?<![A-Z0-9])"
+            rf"{phrase_pattern}"
+            rf"(?![A-Z0-9])",
+            text,
+            flags=re.I,
+        ):
             return color
-    return extract_thread_color(itemname)
+
+    return MISSING_VALUE
 
 
 ZIPPER_PART_STOP_PREFIXES = {'ZIPPER','TEX','SIZE','TAPE','SLIDER','LOGO','YKK','NO'}
@@ -1739,6 +2019,9 @@ def extract_zipper_part(itemname: Any) -> str:
     for m in re.finditer(r"(?<![A-Z0-9])([A-Z]{1,5}\d{1,5})(?![A-Z0-9])", text):
         token=m.group(1)
         if token in ZIPPER_PART_STOP_PREFIXES:
+            continue
+        # Do not mistake compact size text such as CM13.5 / MM17 for a part ID.
+        if re.fullmatch(r"(?:CM|MM|IN)\d+", token):
             continue
         # Ignore common color/reference fragments such as TE03 only when a stronger
         # PULLER/part candidate occurs later; collect all and score below.
@@ -1790,10 +2073,41 @@ def extract_zipper_brand(itemname: Any) -> str:
 
 
 def _remove_zipper_size(text: str) -> str:
-    text=re.sub(r"(?<![A-Z0-9.])\d+(?:\.\d+)?\s*(?:CM|MM|INCHES|INCH)\b",' ',text,flags=re.I)
-    text=re.sub(r"(?<![A-Z0-9.])\d+(?:\.\d+)?\s*\"",' ',text,flags=re.I)
-    text=re.sub(r"\bSIZE\s+(?=\s|$)",' ',text,flags=re.I)
+    # Number + unit: 13.5 CM, 13.5CM, 5.3 INCH, 5.3 IN.
+    text = re.sub(
+        r"(?<![A-Z0-9.])\d+(?:\.\d+)?\s*(?:CM|MM|INCHES|INCH|IN)\b",
+        " ",
+        text,
+        flags=re.I,
+    )
+    # Unit + number: CM 13.5 / CM13.5.
+    text = re.sub(
+        r"(?<![A-Z0-9])(?:CM|MM|INCHES|INCH|IN)\s*[-:]?\s*\d+(?:\.\d+)?(?!\d)",
+        " ",
+        text,
+        flags=re.I,
+    )
+    # Quoted inches.
+    text = re.sub(
+        r'(?<![A-Z0-9.])\d+(?:\.\d+)?\s*"',
+        " ",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(r"\bSIZE\b", " ", text, flags=re.I)
     return text
+
+
+def _zipper_color_removal_pattern(color: str) -> str:
+    """Build a flexible regex for a canonical Fusion Color value.
+
+    In particular, WHITE / BLUE must also remove WHITE/BLUE,
+    WHITE /BLUE and WHITE/ BLUE from the source description.
+    """
+    normalized = normalize_text(color)
+    parts = [part.strip() for part in normalized.split("/")]
+    escaped_parts = [r"\s+".join(map(re.escape, part.split())) for part in parts]
+    return r"\s*/\s*".join(escaped_parts)
 
 
 def extract_zipper_others(itemname: Any, fusion_itemname: str, fusion_size: str,
@@ -1811,14 +2125,33 @@ def extract_zipper_others(itemname: Any, fusion_itemname: str, fusion_size: str,
             mapped=ZIPPER_BRAND_MAP.get(c,c)
             if mapped == normalize_text(fusion_brand):
                 r=re.sub(r"[\[\(]"+re.escape(raw)+r"[\]\)]",' ',r,flags=re.I)
-    # Remove ZIPPER and its 3-digit item code only; do not delete other numbers.
-    r=re.sub(r"\bZIPPER\b",' ',r,flags=re.I)
-    if fusion_itemname.startswith('ZIPPER ') and fusion_itemname != 'ZIPPER':
-        code=fusion_itemname.split()[-1]
-        r=re.sub(r"(?<!\d)"+re.escape(code)+r"(?!\d)",' ',r,count=1)
-    r=_remove_zipper_size(r)
+    # Remove ZIPPER and its 3-digit item code. YKK-398 / YKK 398 is
+    # structural data for Fusion Itemname, so it must not leak into Others.
+    if fusion_itemname.startswith("ZIPPER ") and fusion_itemname != "ZIPPER":
+        code = fusion_itemname.split()[-1]
+        r = re.sub(
+            r"\bYKK\s*[-:]?\s*" + re.escape(code) + r"(?!\d)",
+            " ",
+            r,
+            count=1,
+            flags=re.I,
+        )
+        r = re.sub(
+            r"(?<!\d)" + re.escape(code) + r"(?!\d)",
+            " ",
+            r,
+            count=1,
+        )
+    r = re.sub(r"\bZIPPER\b", " ", r, flags=re.I)
+    r = _remove_zipper_size(r)
     if fusion_color != MISSING_VALUE:
-        r=re.sub(r"(?<![A-Z])"+re.escape(normalize_text(fusion_color))+r"(?![A-Z])",' ',r,flags=re.I)
+        color_pattern = _zipper_color_removal_pattern(fusion_color)
+        r = re.sub(
+            r"(?<![A-Z])" + color_pattern + r"(?![A-Z])",
+            " ",
+            r,
+            flags=re.I,
+        )
     if fusion_part != MISSING_VALUE:
         r=re.sub(r"(?<![A-Z0-9])"+re.escape(normalize_text(fusion_part))+r"(?![A-Z0-9])",' ',r,flags=re.I)
     # # means NO in the cleaned Others field.
@@ -3061,6 +3394,34 @@ def extract_label_color(itemname: Any) -> str:
     if not text:
         return LABEL_MISSING_VALUE
 
+    # ------------------------------------------------------------------
+    # Improved generic engine first.
+    #
+    # The project's generic color extractor understands compound colors
+    # (LIGHT BLUE, DARK BLUE, GOLDEN BRASS) and multi-color slash chains
+    # (WHITE / BLACK, DARK BLUE / WHITE) with arbitrary spacing around the
+    # slash. That richer result must NOT be downgraded to a single/nested
+    # color by the older LABEL_COLOR_PHRASES matcher below.
+    #
+    # We only fall back to the LABEL-specific logic when the generic engine
+    # returns nothing useful.
+    # ------------------------------------------------------------------
+    if _project_extract_color is not None:
+        try:
+            generic = _project_extract_color(itemname) or ""
+        except Exception:
+            generic = ""
+
+        generic = str(generic).strip()
+
+        if (
+            generic
+            and not is_blank(generic)
+            and normalize_text(generic) != MISSING_VALUE
+        ):
+            # Reference normally collapses OFF WHITE to WHITE.
+            return generic.replace("OFF WHITE", "WHITE")
+
     # Most specific known reference phrases first.
     for phrase in sorted(LABEL_COLOR_PHRASES, key=len, reverse=True):
         if re.search(
@@ -3351,12 +3712,25 @@ def extract_label_others(
         )
 
     # Remove color words selected into Fusion Color.
+    #
+    # Fusion Color may be a multi-color slash chain (WHITE / BLACK) or a
+    # compound color (DARK BLUE / WHITE). Remove each full color phrase so
+    # no fragment (DARK, BLUE, WHITE, BLACK, LIGHT, BRIGHT ...) leaks into
+    # Others, regardless of the slash spacing used in the source text.
     if fusion_color and fusion_color != LABEL_MISSING_VALUE:
-        for token in re.split(r"[\s/]+", normalize_text(fusion_color)):
-            if not token:
-                continue
+        color_phrases = [
+            segment.strip()
+            for segment in normalize_text(fusion_color).split("/")
+            if segment.strip()
+        ]
+
+        # Longest phrase first so compound colors are consumed as a unit.
+        for phrase in sorted(color_phrases, key=len, reverse=True):
+            phrase_pattern = r"\s+".join(
+                map(re.escape, phrase.split())
+            )
             remaining = re.sub(
-                rf"(?<![A-Z]){re.escape(token)}(?![A-Z])",
+                rf"(?<![A-Z]){phrase_pattern}(?![A-Z])",
                 " ",
                 remaining,
                 flags=re.I,
@@ -5615,6 +5989,29 @@ def extract_button_color(
             f"COL {match.group(1)} SILVER"
         )
 
+    # General project color engine first: it understands compound colors
+    # (LIGHT BLUE, DARK BLUE) and multi-color slash chains
+    # (DARK BLUE / WHITE / BLACK). This result must NOT be replaced by a
+    # weaker single/nested color coming from a shorter button phrase.
+    general = ""
+
+    if _project_extract_color is not None:
+        try:
+            general = _project_extract_color(
+                itemname
+            ) or ""
+        except Exception:
+            general = ""
+
+    general = str(general).strip()
+
+    if is_blank(general) or normalize_text(general) == MISSING_VALUE:
+        general = ""
+
+    # Button-specific finish color (e.g. ANTIQUE BRASS, NICKEL, TIN,
+    # WINTER BERRY) that may not exist in the general color vocabulary.
+    button_phrase = ""
+
     for phrase in BUTTON_COLOR_PHRASES:
 
         if re.search(
@@ -5623,25 +6020,34 @@ def extract_button_color(
             rf"(?![A-Z])",
             text,
         ):
-            return BUTTON_COLOR_NORMALIZATION.get(
+            button_phrase = BUTTON_COLOR_NORMALIZATION.get(
                 phrase,
                 phrase,
             )
+            break
 
-    # Reuse existing project/thread color engine as final fallback.
-    fallback = extract_thread_color(
-        itemname
-    )
+    if general:
+        # Multi-color chains always win: only the general engine can build
+        # them, and a button phrase would only capture one nested color.
+        if "/" in general:
+            return general
 
-    if (
-        is_blank(fallback)
-        or normalize_text(fallback) == MISSING_VALUE
-    ):
-        return BUTTON_MISSING_VALUE
+        # If no button-specific phrase matched, keep the general result.
+        if not button_phrase:
+            return general
 
-    return str(
-        fallback
-    ).strip()
+        # Both engines produced a single value. Prefer the longer / more
+        # specific phrase so LIGHT BLUE wins over BLUE, while button-only
+        # finishes such as ANTIQUE BRASS or OXIDE COPPER are still kept.
+        if len(general) >= len(button_phrase):
+            return general
+
+        return button_phrase
+
+    if button_phrase:
+        return button_phrase
+
+    return BUTTON_MISSING_VALUE
 
 
 BUTTON_PART_TOKEN_PATTERNS = [
@@ -6174,6 +6580,15 @@ def extract_button_others(
             )
         }
 
+        # A multi-color Fusion Color such as DARK BLUE / WHITE / BLACK must
+        # remove each individual color phrase from Others, because the source
+        # text stores them slash-joined (DARK BLUE/WHITE/BLACK) without the
+        # canonical spacing.
+        for part in normalize_text(fusion_color).split("/"):
+            part = part.strip()
+            if part:
+                color_variants.add(part)
+
         # Also remove raw synonyms when output was normalized.
         for raw, normalized in BUTTON_COLOR_NORMALIZATION.items():
             if normalize_text(
@@ -6192,9 +6607,15 @@ def extract_button_others(
             key=len,
             reverse=True,
         ):
+            # Allow flexible spacing around slashes and between words so the
+            # source form (with or without spaces) is matched.
+            color_pattern = r"\s*/\s*".join(
+                r"\s+".join(map(re.escape, segment.split()))
+                for segment in color.split("/")
+            )
             remaining = re.sub(
                 rf"(?<![A-Z])"
-                rf"{re.escape(color)}"
+                rf"{color_pattern}"
                 rf"(?![A-Z])",
                 " ",
                 remaining,
@@ -6564,21 +6985,7 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
             else None
         )
 
-        if is_packing_item(
-            itemname,
-            category_hint,
-            item_hint,
-        ):
-            packing_rows += 1
-
-            extracted = extract_packing_fields(
-                itemname=itemname,
-                existing_brand=existing_brand,
-                category_hint=category_hint,
-                item_hint=item_hint,
-            )
-
-        elif is_thread_item(itemname):
+        if is_thread_item(itemname):
             thread_rows += 1
 
             extracted = extract_thread_fields(
@@ -6592,6 +6999,20 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
             extracted = extract_zipper_fields(
                 itemname,
                 existing_brand,
+            )
+
+        elif is_packing_item(
+            itemname,
+            category_hint,
+            item_hint,
+        ):
+            packing_rows += 1
+
+            extracted = extract_packing_fields(
+                itemname=itemname,
+                existing_brand=existing_brand,
+                category_hint=category_hint,
+                item_hint=item_hint,
             )
 
         elif is_elastic_item(
@@ -6661,8 +7082,26 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
 
             current = cell.value
 
+            # ZIPPER ka Fusion Itemname hamesha dobara update karo.
+            # Isse existing "ZIPPER" ko "ZIPPER 398", "ZIPPER 519"
+            # etc. se replace kiya ja sakega.
+            #
+            # Fusion Color / Fusion Others are also refreshed for every
+            # supported row so an older weak/incorrect generated value
+            # (e.g. Color=BLUE, Others=DARK) is corrected to the improved
+            # multi-color/compound-color result. Part and Brand are left
+            # untouched to protect manually-entered values.
+            force_refresh = (
+                is_zipper_item(itemname)
+                and field == "Fusion Itemname"
+            ) or field in {
+                "Fusion Color",
+                "Fusion Others",
+            }
+
             if (
-                not overwrite_existing
+                not force_refresh
+                and not overwrite_existing
                 and not is_blank(current)
                 and normalize_text(current) != MISSING_VALUE
             ):
@@ -7048,6 +7487,8 @@ def process_dataframe(
     button_rows = 0
     rivet_rows = 0
     label_rows = 0
+    elastic_rows = 0
+    packing_rows = 0
 
     button_category_col = _find_optional_dataframe_column(
         result,
@@ -7092,21 +7533,7 @@ def process_dataframe(
             else None
         )
 
-        if is_packing_item(
-            item,
-            category_hint,
-            item_hint,
-        ):
-            packing_rows += 1
-
-            extracted = extract_packing_fields(
-                itemname=item,
-                existing_brand=existing_brand,
-                category_hint=category_hint,
-                item_hint=item_hint,
-            )
-
-        elif is_thread_item(item):
+        if is_thread_item(item):
             thread_rows += 1
 
             extracted = extract_thread_fields(
@@ -7120,6 +7547,20 @@ def process_dataframe(
             extracted = extract_zipper_fields(
                 item,
                 existing_brand,
+            )
+
+        elif is_packing_item(
+            item,
+            category_hint,
+            item_hint,
+        ):
+            packing_rows += 1
+
+            extracted = extract_packing_fields(
+                itemname=item,
+                existing_brand=existing_brand,
+                category_hint=category_hint,
+                item_hint=item_hint,
             )
 
         elif is_elastic_item(
@@ -7189,8 +7630,26 @@ def process_dataframe(
                 column,
             ]
 
+            # ZIPPER ka Fusion Itemname hamesha dobara update karo.
+            # Isse existing "ZIPPER" ko "ZIPPER 398", "ZIPPER 519"
+            # etc. se replace kiya ja sakega.
+            #
+            # Fusion Color / Fusion Others are also refreshed for every
+            # supported row so an older weak/incorrect generated value
+            # (e.g. Color=BLUE, Others=DARK) is corrected to the improved
+            # multi-color/compound-color result. Part and Brand are left
+            # untouched to protect manually-entered values.
+            force_refresh = (
+                is_zipper_item(item)
+                and field == "Fusion Itemname"
+            ) or field in {
+                "Fusion Color",
+                "Fusion Others",
+            }
+
             if (
-                not overwrite_existing
+                not force_refresh
+                and not overwrite_existing
                 and not is_blank(current)
                 and normalize_text(current)
                 != MISSING_VALUE

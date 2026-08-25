@@ -1,0 +1,19 @@
+Fusion Data Cleaner Processing History
+========================================
+
+Original File: Zishan bhai Item 374.xlsx
+Processed At: 2026-08-25 12:15:53
+
+Rows: 384
+Columns: 13
+
+Filled Cells:
+Fusion Itemname: 135
+Fusion Size: 157
+Fusion Color: 279
+Fusion Part: 234
+Fusion Brand: 143
+Fusion Others: 243
+
+Disabled Field:
+Fusion Specification

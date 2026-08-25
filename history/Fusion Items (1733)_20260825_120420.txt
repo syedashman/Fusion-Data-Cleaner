@@ -1,0 +1,19 @@
+Fusion Data Cleaner Processing History
+========================================
+
+Original File: Fusion Items (1733).xlsx
+Processed At: 2026-08-25 12:04:20
+
+Rows: 1733
+Columns: 13
+
+Filled Cells:
+Fusion Itemname: 1666
+Fusion Size: 1666
+Fusion Color: 1666
+Fusion Part: 1666
+Fusion Brand: 1666
+Fusion Others: 1666
+
+Disabled Field:
+Fusion Specification
