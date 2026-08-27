@@ -480,6 +480,217 @@ def missing_if_blank(value: Any) -> str:
     return text
 
 
+
+# ============================================================
+# FINAL CROSS-CATEGORY NORMALIZATION
+# ============================================================
+
+def _normalize_explicit_color_code(value: Any) -> str:
+    text = normalize_text(value)
+    if not text or not re.search(r"\d", text):
+        return ""
+    text = re.sub(r"\s+", "", text)
+    compact = re.fullmatch(r"([A-Z]{1,12})(\d{1,12})", text)
+    if compact:
+        return f"{compact.group(1)}-{compact.group(2)}"
+    return text
+
+
+def extract_explicit_color_code(itemname: Any) -> str:
+    text = normalize_text(itemname)
+    if not text:
+        return ""
+    match = re.search(
+        r"\b(?:COL|COLOR|COLOUR)\.?\s*:?\s*"
+        r"([A-Z0-9]+(?:[-_/][A-Z0-9]+)*)",
+        text,
+        flags=re.I,
+    )
+    if not match:
+        return ""
+    return _normalize_explicit_color_code(match.group(1))
+
+
+def _final_color_phrase_regex(phrase: str) -> str:
+    words = [
+        re.escape(part)
+        for part in re.split(r"[\s-]+", normalize_text(phrase))
+        if part
+    ]
+    return r"[-\s]+".join(words)
+
+
+def _extract_slash_color_chain(itemname: Any) -> str:
+    text = normalize_text(itemname)
+    if not text:
+        return ""
+    cleaned = re.sub(r"\[[^\]]*\]", " ", text)
+    cleaned = re.sub(r"\([^)]*\)", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if "/" not in cleaned:
+        return ""
+
+    vocabulary = sorted(
+        set(list(FALLBACK_COLORS) + [
+            "MUSTARD", "ECRU", "AUTHENTIC WHITE", "ANTIQUE SILVER",
+            "GUN METAL", "GUNMETAL", "SHINNY SILVER", "SHINY SILVER",
+            "MEDIUM BLUE", "MEDIUM GREEN", "MEDIUM GREY", "MEDIUM GRAY",
+            "MEDIUM PINK", "MEDIUM BROWN", "MEDIUM RED", "DARK NAVY",
+            "LIGHT NAVY", "DARK MAROON", "LIGHT MAROON", "DARK BEIGE",
+            "LIGHT BEIGE", "DARK KHAKI", "LIGHT KHAKI", "DARK OLIVE",
+            "LIGHT OLIVE", "DARK PURPLE", "LIGHT PURPLE", "DARK YELLOW",
+            "LIGHT YELLOW", "DARK ORANGE", "LIGHT ORANGE",
+            # Color shortforms that must stay exactly as written.
+            "WHT", "BLK", "BLU", "GRN", "GRY", "BRN", "NVY",
+            "YEL", "ORG", "PNK", "PUR", "MAR", "BEG", "CRM",
+            "SLV", "GLD", "COP",
+        ]),
+        key=len,
+        reverse=True,
+    )
+
+    candidates = []
+    for color in vocabulary:
+        pattern = rf"(?<![A-Z0-9]){_final_color_phrase_regex(color)}(?![A-Z0-9])"
+        for match in re.finditer(pattern, cleaned, flags=re.I):
+            normalized_color = normalize_text(color).replace("GRAY", "GREY").replace("GUNMETAL", "GUN METAL")
+            candidates.append((match.start(), match.end(), normalized_color))
+
+    candidates.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    selected = []
+    for candidate in candidates:
+        start, end, _ = candidate
+        if any(not (end <= s or start >= e) for s, e, _ in selected):
+            continue
+        selected.append(candidate)
+    selected.sort(key=lambda item: item[0])
+
+    best_group = []
+    for index, first in enumerate(selected):
+        group = [first]
+        previous_end = first[1]
+        for nxt in selected[index + 1:]:
+            separator = cleaned[previous_end:nxt[0]]
+            if re.fullmatch(r"\s*/\s*", separator):
+                group.append(nxt)
+                previous_end = nxt[1]
+            else:
+                break
+        if len(group) > len(best_group):
+            best_group = group
+
+    if len(best_group) < 2:
+        return ""
+
+    values = []
+    for _, _, color in best_group:
+        if color not in values:
+            values.append(color)
+    return "/".join(values)
+
+
+def _extract_plus_color_chain(itemname: Any) -> str:
+    """Final cross-category '+' color rule.
+
+    Latest required convention:
+      WHITE+BLACK -> BLACK+WHITE
+      WHITE COLOR + LOGO PRINTED IN BLACK COLOR -> BLACK+WHITE
+    """
+    if _project_extract_color is None:
+        return ""
+    try:
+        value = str(_project_extract_color(itemname) or "").strip()
+    except Exception:
+        return ""
+    return value if "+" in value else ""
+
+
+def _format_dimension_size(value: Any) -> str:
+    if is_blank(value):
+        return MISSING_VALUE
+
+    text = str(value).strip()
+
+    # Do not split apparel letter sizes such as XS / XL / XXL.
+    if re.fullmatch(r"(?i)(?:XXXL|XXL|XL|XS|S|M|L)", text):
+        return text.upper()
+
+    # Add spaces only when X/* is functioning as a dimension separator.
+    # Examples:
+    #   23X45X6.7X48 -> 23 X 45 X 6.7 X 48
+    #   15MMX20MM    -> 15MM X 20MM
+    text = re.sub(
+        r"(?<=[0-9\"MCLWHF])\s*[Xx*]\s*(?=[0-9LWHF])",
+        " X ",
+        text,
+    )
+
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _remove_final_color_from_others(others: Any, fusion_color: Any) -> str:
+    if is_blank(others):
+        return MISSING_VALUE
+    remaining = normalize_text(others)
+    if not remaining:
+        return MISSING_VALUE
+
+    color = normalize_text(fusion_color)
+    if color and color != MISSING_VALUE:
+        components = [part.strip() for part in re.split(r"[/+]", color) if part.strip()]
+        if not components:
+            components = [color]
+        for component in sorted(components, key=len, reverse=True):
+            pattern = _final_color_phrase_regex(component)
+            remaining = re.sub(
+                rf"(?<![A-Z0-9]){pattern}(?![A-Z0-9])",
+                " ",
+                remaining,
+                flags=re.I,
+            )
+
+    remaining = re.sub(
+        r"\b(?:COL|COLOR|COLOUR)\.?\s*:?\s*[A-Z0-9]+(?:[-_/][A-Z0-9]+)*",
+        " ",
+        remaining,
+        flags=re.I,
+    )
+    remaining = re.sub(r"[/,;|]+", " ", remaining)
+    remaining = re.sub(r"\s*\+\s*", " ", remaining)
+    remaining = re.sub(r"\s+", " ", remaining).strip(" .,:;/|-+_")
+    return remaining if remaining else MISSING_VALUE
+
+
+def _finalize_extracted_fields(itemname: Any, extracted: dict[str, Any]) -> dict[str, Any]:
+    result = dict(extracted)
+
+    if "Fusion Size" in result and not is_blank(result.get("Fusion Size")):
+        result["Fusion Size"] = _format_dimension_size(result["Fusion Size"])
+
+    explicit_code = extract_explicit_color_code(itemname)
+    slash_color = _extract_slash_color_chain(itemname)
+    plus_color = _extract_plus_color_chain(itemname)
+
+    if explicit_code:
+        result["Fusion Color"] = explicit_code
+    elif slash_color:
+        result["Fusion Color"] = slash_color
+    elif plus_color:
+        result["Fusion Color"] = plus_color
+    elif "Fusion Color" in result and not is_blank(result.get("Fusion Color")):
+        current_color = str(result["Fusion Color"]).strip()
+        current_color = re.sub(r"\s*/\s*", "/", current_color)
+        current_color = re.sub(r"\s*\+\s*", "+", current_color)
+        result["Fusion Color"] = current_color
+
+    if "Fusion Others" in result:
+        result["Fusion Others"] = _remove_final_color_from_others(
+            result.get("Fusion Others"),
+            result.get("Fusion Color"),
+        )
+
+    return result
+
 def _canonical_aliases(
     canonical_name: str,
 ) -> set[str]:
@@ -492,6 +703,33 @@ def _canonical_aliases(
         normalize_header(alias)
         for alias in aliases
     }
+
+
+
+def fusion_itemname_from_iseg2(
+    itemname: Any,
+    iseg2name: Any,
+    current_extracted_itemname: Any = None,
+) -> str:
+    """
+    Final Fusion Itemname rule.
+
+    - ZIPPER keeps the existing ZIPPER-specific extraction.
+    - THREAD keeps the existing THREAD-specific extraction.
+    - Every other row uses ISEG2NAME exactly as the Fusion Itemname.
+    - Blank ISEG2NAME -> NIL.
+    """
+    if is_zipper_item(itemname):
+        if not is_blank(current_extracted_itemname):
+            return missing_if_blank(current_extracted_itemname)
+        return missing_if_blank(extract_zipper_itemname(itemname))
+
+    if is_thread_item(itemname):
+        if not is_blank(current_extracted_itemname):
+            return missing_if_blank(current_extracted_itemname)
+        return missing_if_blank(extract_thread_itemname(itemname))
+
+    return missing_if_blank(iseg2name)
 
 
 # ============================================================
@@ -3304,6 +3542,18 @@ def extract_label_size(itemname: Any) -> str:
     for match in re.finditer(r"(?<![A-Z0-9])(\d{1,3})\s*/\s*(\d{1,3})(?![A-Z0-9])", text):
         matches.append((match.start(), f"{match.group(1)}X{match.group(2)}"))
 
+    # Reference-specific decimal-comma dimension seen in LABEL data.
+    # Example: 44,5X105MM -> 5X105MM (canonical final formatting -> 5 X 105MM).
+    # This follows the approved Fusion reference/output convention for this case.
+    for match in re.finditer(
+        r"(?<![A-Z0-9])(\d+),(\d+)\s*(?:X|\*)\s*(\d+(?:[.,]\d+)?)\s*(MM|CM)(?![A-Z])",
+        text,
+    ):
+        left = _normalize_measure_number(match.group(2))
+        right = _normalize_measure_number(match.group(3))
+        unit = match.group(4).upper()
+        matches.append((match.start(), f"{left}X{right}{unit}"))
+
     # Unitless explicit dimensions, generally after SIZE or inside brackets.
     for match in re.finditer(
         r"(?<![A-Z0-9])(\d+(?:[.,]\d+)?)\s*(?:X|\*)\s*(\d+(?:[.,]\d+)?)(?!\s*(?:MM|CM|IN|INCH)|[A-Z0-9])",
@@ -3344,8 +3594,14 @@ def extract_label_size(itemname: Any) -> str:
         if value not in output:
             output.append(value)
 
-    # Avoid duplicate dimensions where 28X35 and 28MM/35MM overlap:
-    # unit-bearing measurements are preferred.
+    # Prefer complete X-dimensions over scalar measurements captured inside them.
+    dimension_values = [
+        v for v in output
+        if "X" in v and re.fullmatch(r"[0-9.]+X[0-9.]+(?:MM|CM)?", v)
+    ]
+    if dimension_values:
+        return " ".join(dimension_values)
+
     metric_values = [v for v in output if v.endswith("MM") or v.endswith("CM") or v.endswith("L") or v.endswith('"')]
     slash_values = [v for v in output if re.fullmatch(r"\d+X\d+", v)]
 
@@ -3557,6 +3813,8 @@ def extract_label_brand(itemname: Any) -> str:
 
 
 LABEL_STRONG_PART_PATTERNS = [
+    r"\bRG-[A-Z]+-[A-Z]+\b",
+    r"\bE\d{7,8}\b",
     r"\bTT-ZM-\d{4,8}-\d{1,4}\b",
     r"\bAC\d{1,4}_[A-Z0-9]{5,12}\b",
     r"\bVBL\d{4,8}\b",
@@ -3720,7 +3978,7 @@ def extract_label_others(
     if fusion_color and fusion_color != LABEL_MISSING_VALUE:
         color_phrases = [
             segment.strip()
-            for segment in normalize_text(fusion_color).split("/")
+            for segment in re.split(r"[/+]", normalize_text(fusion_color))
             if segment.strip()
         ]
 
@@ -3746,6 +4004,7 @@ def extract_label_others(
 
     remaining = re.sub(r"[\[\]\(\)\{\}]", " ", remaining)
     remaining = re.sub(r"[/,;|]+", " ", remaining)
+    remaining = re.sub(r"\s*\+\s*", " ", remaining)
     remaining = re.sub(r"\s+", " ", remaining)
     remaining = remaining.strip(" .,:;/|-+_")
 
@@ -6846,6 +7105,239 @@ def delete_fusion_specification_column(ws) -> bool:
 
     return deleted
 
+
+# ============================================================
+# UNIVERSAL ISEG2 FALLBACK EXTRACTION
+# ============================================================
+
+def _valid_fusion_value(value: Any) -> bool:
+    return (
+        not is_blank(value)
+        and normalize_text(value) not in {"", MISSING_VALUE, "NIL", "NIN"}
+    )
+
+
+def _extract_generic_size(itemname: Any) -> str:
+    """
+    Generic size fallback for ISEG2-driven/new item families.
+
+    It reuses existing size engines first, then adds a few safe generic
+    patterns such as SIZE (XS), 27-L and common measurable dimensions.
+    """
+    text = normalize_text(itemname)
+    if not text:
+        return MISSING_VALUE
+
+    # Existing broad Packing size engine.
+    try:
+        value = extract_packing_size(itemname)
+        if _valid_fusion_value(value):
+            return _format_dimension_size(value)
+    except Exception:
+        pass
+
+    # Existing Label size engine.
+    try:
+        value = extract_label_size(itemname)
+        if _valid_fusion_value(value):
+            return _format_dimension_size(value)
+    except Exception:
+        pass
+
+    # Letter sizes: SIZE (XS), SIZE S, SIZE XL, etc.
+    m = re.search(
+        r"\bSIZE\s*[:\-]?\s*\(?\s*(XXXL|XXL|XL|XS|S|M|L)\s*\)?\b",
+        text,
+        flags=re.I,
+    )
+    if m:
+        return m.group(1).upper()
+
+    # Button-style L size with optional hyphen: 27-L / 27L.
+    m = re.search(r"(?<![A-Z0-9])(\d{1,3})\s*-\s*L(?![A-Z0-9])", text)
+    if m:
+        return f"{m.group(1)}L"
+
+    # A last safe dimension fallback.
+    m = re.search(
+        r"(?<![A-Z0-9])"
+        r"(\d+(?:[.,]\d+)?)\s*(MM|CM|INCHES?|IN|\")"
+        r"(?:\s*[Xx*]\s*(\d+(?:[.,]\d+)?)\s*(MM|CM|INCHES?|IN|\")?)?"
+        r"(?![A-Z])",
+        text,
+        flags=re.I,
+    )
+    if m:
+        left_num = m.group(1).replace(",", ".")
+        left_unit = (m.group(2) or "").upper()
+        if left_unit in {"IN", "INCH", "INCHES"}:
+            left_unit = '"'
+        result = f"{left_num}{left_unit}"
+
+        if m.group(3):
+            right_num = m.group(3).replace(",", ".")
+            right_unit = (m.group(4) or left_unit).upper()
+            if right_unit in {"IN", "INCH", "INCHES"}:
+                right_unit = '"'
+            result += f" X {right_num}{right_unit}"
+
+        return _format_dimension_size(result)
+
+    return MISSING_VALUE
+
+
+def _extract_generic_color(itemname: Any, fusion_itemname: str) -> str:
+    """
+    Generic color fallback for new ISEG2 families.
+
+    Keeps the project's current slash/plus/color-code behavior.
+    """
+    explicit = extract_explicit_color_code(itemname)
+    if explicit:
+        return explicit
+
+    slash = _extract_slash_color_chain(itemname)
+    if slash:
+        return slash
+
+    plus = _extract_plus_color_chain(itemname)
+    if plus:
+        return plus
+
+    if _project_extract_color is not None:
+        try:
+            value = _project_extract_color(itemname)
+            if _valid_fusion_value(value):
+                value = str(value).strip()
+                value = re.sub(r"\s*/\s*", "/", value)
+                value = re.sub(r"\s*\+\s*", "+", value)
+                return value
+        except Exception:
+            pass
+
+    try:
+        value = extract_packing_color(itemname, fusion_itemname)
+        if _valid_fusion_value(value):
+            return str(value).strip()
+    except Exception:
+        pass
+
+    return MISSING_VALUE
+
+
+def _extract_generic_part(itemname: Any, fusion_itemname: str) -> str:
+    """
+    Generic part/code fallback.
+
+    Reuses the broad existing parsers rather than creating a second
+    independent part-extraction system.
+    """
+    extractors = (
+        lambda: extract_packing_part(itemname, fusion_itemname),
+        lambda: extract_label_part(itemname, fusion_itemname),
+        lambda: extract_button_part(itemname),
+        lambda: extract_rivet_part(itemname),
+    )
+
+    for extractor in extractors:
+        try:
+            value = extractor()
+            if _valid_fusion_value(value):
+                return str(value).strip()
+        except Exception:
+            continue
+
+    return MISSING_VALUE
+
+
+def _extract_generic_brand(itemname: Any, existing_brand: Any = None) -> str:
+    """
+    Generic brand fallback using the existing broad Packing/Label brand maps.
+    """
+    for extractor in (extract_packing_brand, extract_label_brand, extract_button_brand):
+        try:
+            value = extractor(itemname)
+            if _valid_fusion_value(value):
+                return str(value).strip()
+        except Exception:
+            continue
+
+    if _valid_fusion_value(existing_brand):
+        return str(existing_brand).strip()
+
+    return MISSING_VALUE
+
+
+def extract_generic_iseg2_fields(
+    itemname: Any,
+    iseg2name: Any,
+    existing_brand: Any = None,
+) -> dict[str, str]:
+    """
+    Full fallback for rows whose Fusion Itemname comes from ISEG2NAME but
+    which are not recognized by an existing category-specific engine.
+
+    Rules:
+      - Fusion Itemname = ISEG2NAME
+      - Size/Color/Part/Brand are extracted from ITEMNAME using existing engines
+      - Anything meaningful left goes to Fusion Others
+      - Missing values are exact NIL
+    """
+    fusion_itemname = missing_if_blank(iseg2name)
+    fusion_size = _extract_generic_size(itemname)
+    fusion_color = _extract_generic_color(itemname, fusion_itemname)
+    fusion_part = _extract_generic_part(itemname, fusion_itemname)
+    fusion_brand = _extract_generic_brand(itemname, existing_brand)
+
+    try:
+        fusion_others = extract_packing_others(
+            itemname=itemname,
+            fusion_itemname=fusion_itemname,
+            fusion_size=fusion_size,
+            fusion_color=fusion_color,
+            fusion_part=fusion_part,
+            fusion_brand=fusion_brand,
+        )
+
+        # Packing cleanup does not normally handle apparel letter sizes.
+        # Remove SIZE (XS), SIZE XL, etc. after the size has been extracted.
+        if (
+            _valid_fusion_value(fusion_others)
+            and re.fullmatch(r"(?i)(?:XXXL|XXL|XL|XS|S|M|L)", str(fusion_size).strip())
+        ):
+            remaining = normalize_text(fusion_others)
+            size_token = re.escape(str(fusion_size).strip().upper())
+            remaining = re.sub(
+                rf"\bSIZE\s*[:\-]?\s*\(?\s*{size_token}\s*\)?",
+                " ",
+                remaining,
+                flags=re.I,
+            )
+            remaining = re.sub(
+                rf"(?<![A-Z0-9])\(?\s*{size_token}\s*\)?(?![A-Z0-9])",
+                " ",
+                remaining,
+                flags=re.I,
+            )
+            remaining = re.sub(r"\s+", " ", remaining).strip(" .,:;/|-+_")
+            fusion_others = remaining if remaining else MISSING_VALUE
+
+    except Exception:
+        fusion_others = MISSING_VALUE
+
+    result = {
+        "Fusion Itemname": missing_if_blank(fusion_itemname),
+        "Fusion Size": missing_if_blank(fusion_size),
+        "Fusion Color": missing_if_blank(fusion_color),
+        "Fusion Part": missing_if_blank(fusion_part),
+        "Fusion Brand": missing_if_blank(fusion_brand),
+        "Fusion Others": missing_if_blank(fusion_others),
+    }
+
+    return _finalize_extracted_fields(itemname, result)
+
+
+
 # ============================================================
 # WORKSHEET PROCESSOR
 # ============================================================
@@ -6901,6 +7393,11 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
     itemname_column = find_worksheet_column(
         ws,
         "ITEMNAME",
+    )
+
+    iseg2_column = find_worksheet_column(
+        ws,
+        "ISEG2NAME",
     )
 
     if itemname_column is None:
@@ -6961,6 +7458,15 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
             row_number,
             itemname_column,
         ).value
+
+        iseg2name = (
+            ws.cell(
+                row_number,
+                iseg2_column,
+            ).value
+            if iseg2_column is not None
+            else None
+        )
 
         existing_brand = ws.cell(
             row_number,
@@ -7072,9 +7578,38 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
             )
 
         else:
-            continue
+            # New / unsupported ISEG2 family:
+            # keep ISEG2NAME as Fusion Itemname, but still extract
+            # Size, Color, Part, Brand and Others from ITEMNAME.
+            if not is_blank(iseg2name):
+                extracted = extract_generic_iseg2_fields(
+                    itemname=itemname,
+                    iseg2name=iseg2name,
+                    existing_brand=existing_brand,
+                )
+            else:
+                continue
+
+        # Final Fusion Itemname rule:
+        # ZIPPER/THREAD keep their existing logic; every other row uses ISEG2NAME.
+        extracted["Fusion Itemname"] = fusion_itemname_from_iseg2(
+            itemname=itemname,
+            iseg2name=iseg2name,
+            current_extracted_itemname=extracted.get("Fusion Itemname"),
+        )
+
+        extracted = _finalize_extracted_fields(
+            itemname,
+            extracted,
+        )
 
         for field, value in extracted.items():
+
+            if field == "Fusion Size" and not is_blank(value):
+                value = _format_dimension_size(value)
+            elif field == "Fusion Color" and not is_blank(value):
+                value = re.sub(r"\s*/\s*", "/", str(value).strip())
+
             cell = ws.cell(
                 row_number,
                 target_columns[field],
@@ -7092,9 +7627,9 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
             # multi-color/compound-color result. Part and Brand are left
             # untouched to protect manually-entered values.
             force_refresh = (
-                is_zipper_item(itemname)
-                and field == "Fusion Itemname"
+                field == "Fusion Itemname"
             ) or field in {
+                "Fusion Size",
                 "Fusion Color",
                 "Fusion Others",
             }
@@ -7453,6 +7988,11 @@ def process_dataframe(
         "ITEMNAME",
     )
 
+    iseg2_col = find_dataframe_column(
+        result,
+        "ISEG2NAME",
+    )
+
     if item_col is None:
         return result, {
             "rows_processed": len(result),
@@ -7509,6 +8049,15 @@ def process_dataframe(
             idx,
             item_col,
         ]
+
+        iseg2name = (
+            result.at[
+                idx,
+                iseg2_col,
+            ]
+            if iseg2_col is not None
+            else None
+        )
 
         existing_brand = result.at[
             idx,
@@ -7620,9 +8169,38 @@ def process_dataframe(
             )
 
         else:
-            continue
+            # New / unsupported ISEG2 family:
+            # keep ISEG2NAME as Fusion Itemname, but still extract
+            # Size, Color, Part, Brand and Others from ITEMNAME.
+            if not is_blank(iseg2name):
+                extracted = extract_generic_iseg2_fields(
+                    itemname=item,
+                    iseg2name=iseg2name,
+                    existing_brand=existing_brand,
+                )
+            else:
+                continue
+
+        # Final Fusion Itemname rule:
+        # ZIPPER/THREAD keep their existing logic; every other row uses ISEG2NAME.
+        extracted["Fusion Itemname"] = fusion_itemname_from_iseg2(
+            itemname=item,
+            iseg2name=iseg2name,
+            current_extracted_itemname=extracted.get("Fusion Itemname"),
+        )
+
+        extracted = _finalize_extracted_fields(
+            item,
+            extracted,
+        )
 
         for field, value in extracted.items():
+
+            if field == "Fusion Size" and not is_blank(value):
+                value = _format_dimension_size(value)
+            elif field == "Fusion Color" and not is_blank(value):
+                value = re.sub(r"\s*/\s*", "/", str(value).strip())
+
             column = target[field]
 
             current = result.at[
@@ -7643,6 +8221,7 @@ def process_dataframe(
                 is_zipper_item(item)
                 and field == "Fusion Itemname"
             ) or field in {
+                "Fusion Size",
                 "Fusion Color",
                 "Fusion Others",
             }
@@ -7769,6 +8348,202 @@ def process_dataframe(
             "only Fusion target columns are modified"
         ),
     }
+
+
+
+# ============================================================
+# USER-DEFINED CUSTOM RULE ENGINE
+# ============================================================
+
+def _find_dataframe_column_by_name(df: pd.DataFrame, name: Any) -> str | None:
+    """Find an arbitrary source/target column by normalized header name."""
+    wanted = normalize_header(name)
+    if not wanted:
+        return None
+    for column in df.columns:
+        if normalize_header(column) == wanted:
+            return str(column)
+    return None
+
+
+def _find_worksheet_column_by_name(ws, name: Any) -> int | None:
+    wanted = normalize_header(name)
+    if not wanted:
+        return None
+    for column_number in range(1, ws.max_column + 1):
+        if normalize_header(ws.cell(1, column_number).value) == wanted:
+            return column_number
+    return None
+
+
+def _ensure_dataframe_custom_column(df: pd.DataFrame, name: str) -> str:
+    existing = _find_dataframe_column_by_name(df, name)
+    if existing is not None:
+        return existing
+    df[name] = ""
+    return name
+
+
+def _ensure_worksheet_custom_column(ws, name: str) -> int:
+    existing = _find_worksheet_column_by_name(ws, name)
+    if existing is not None:
+        return existing
+    new_column = ws.max_column + 1
+    ws.cell(1, new_column).value = name
+    return new_column
+
+
+def _custom_rule_match(source_value: Any, rule: dict[str, Any]) -> tuple[bool, re.Match | None]:
+    raw = "" if source_value is None else str(source_value)
+    condition = str(rule.get("condition", "contains") or "contains").strip().lower()
+    needle = str(rule.get("match_value", "") or "")
+
+    if condition == "always":
+        return True, None
+
+    if not needle:
+        return False, None
+
+    raw_norm = raw.strip().upper()
+    needle_norm = needle.strip().upper()
+
+    if condition == "equals":
+        return raw_norm == needle_norm, None
+    if condition == "starts with":
+        return raw_norm.startswith(needle_norm), None
+    if condition == "ends with":
+        return raw_norm.endswith(needle_norm), None
+    if condition == "regex":
+        try:
+            match = re.search(needle, raw, flags=re.I)
+            return match is not None, match
+        except re.error:
+            return False, None
+
+    # Default: contains
+    return needle_norm in raw_norm, None
+
+
+def _render_custom_rule_output(
+    source_value: Any,
+    rule: dict[str, Any],
+    regex_match: re.Match | None,
+) -> str:
+    action = str(rule.get("action", "set value") or "set value").strip().lower()
+    source = "" if source_value is None else str(source_value).strip()
+
+    if action == "copy source":
+        return source
+
+    template = str(rule.get("output_value", "") or "")
+    if not template:
+        return MISSING_VALUE
+
+    values: dict[str, str] = {
+        "source": source,
+        "match": regex_match.group(0) if regex_match else "",
+    }
+
+    if regex_match is not None:
+        for index in range(1, 10):
+            try:
+                values[f"g{index}"] = regex_match.group(index) or ""
+            except IndexError:
+                values[f"g{index}"] = ""
+
+    try:
+        return template.format(**values).strip() or MISSING_VALUE
+    except Exception:
+        return template.strip() or MISSING_VALUE
+
+
+def apply_custom_rules(
+    df: pd.DataFrame,
+    rules: list[dict[str, Any]] | None,
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """
+    Apply user-defined SaaS rules after the built-in Fusion engine.
+
+    The same writes are mirrored to the preserved openpyxl workbook stored in
+    DataFrame.attrs, so exported XLSX/XLSM files contain the custom-rule output.
+    """
+    if not rules:
+        return df, {"rules_applied": 0, "cells_updated": 0}
+
+    result = df
+    active_rules = [rule for rule in rules if bool(rule.get("enabled", True))]
+    active_rules.sort(key=lambda r: int(r.get("priority", 100) or 100))
+
+    updates = 0
+    rules_used = 0
+
+    for rule in active_rules:
+        source_name = str(rule.get("source_column", "") or "").strip()
+        target_name = str(rule.get("target_column", "") or "").strip()
+        if not source_name or not target_name:
+            continue
+
+        source_col = _find_dataframe_column_by_name(result, source_name)
+        if source_col is None:
+            continue
+        target_col = _ensure_dataframe_custom_column(result, target_name)
+
+        overwrite = bool(rule.get("overwrite", False))
+        rule_hit = False
+
+        for idx in result.index:
+            source_value = result.at[idx, source_col]
+            matched, regex_match = _custom_rule_match(source_value, rule)
+            if not matched:
+                continue
+
+            current = result.at[idx, target_col]
+            if not overwrite and not is_blank(current):
+                continue
+
+            output = _render_custom_rule_output(source_value, rule, regex_match)
+            result.at[idx, target_col] = output
+            updates += 1
+            rule_hit = True
+
+        if rule_hit:
+            rules_used += 1
+
+    # Mirror rules to every preserved worksheet.
+    workbook = result.attrs.get(WORKBOOK_ATTR)
+    if workbook is not None:
+        for ws in workbook.worksheets:
+            for rule in active_rules:
+                source_name = str(rule.get("source_column", "") or "").strip()
+                target_name = str(rule.get("target_column", "") or "").strip()
+                if not source_name or not target_name:
+                    continue
+
+                source_col = _find_worksheet_column_by_name(ws, source_name)
+                if source_col is None:
+                    continue
+                target_col = _ensure_worksheet_custom_column(ws, target_name)
+                overwrite = bool(rule.get("overwrite", False))
+
+                for row_number in range(2, ws.max_row + 1):
+                    source_value = ws.cell(row_number, source_col).value
+                    matched, regex_match = _custom_rule_match(source_value, rule)
+                    if not matched:
+                        continue
+
+                    cell = ws.cell(row_number, target_col)
+                    if cell.__class__.__name__ == "MergedCell":
+                        continue
+                    if not overwrite and not is_blank(cell.value):
+                        continue
+
+                    cell.value = _render_custom_rule_output(
+                        source_value,
+                        rule,
+                        regex_match,
+                    )
+
+    return result, {"rules_applied": rules_used, "cells_updated": updates}
 
 
 # ============================================================

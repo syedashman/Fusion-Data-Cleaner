@@ -583,6 +583,116 @@ def _find_color_matches(
 
 
 # ============================================================
+# COLOR SHORTFORMS USED IN ITEM DESCRIPTIONS
+# ============================================================
+
+# Preserve these exactly as written in Fusion Color.
+# Examples: WHT/BLK -> WHT/BLK, BLU/BLK -> BLU/BLK
+COLOR_SHORTFORMS = {
+    "WHT", "BLK", "BLU", "GRN", "GRY", "GRY", "BRN",
+    "NVY", "YEL", "ORG", "PNK", "PUR", "MAR", "BEG",
+    "CRM", "SLV", "GLD", "COP",
+}
+
+
+def _find_shortform_matches(text: str) -> list[tuple[int, int, str]]:
+    matches: list[tuple[int, int, str]] = []
+    for token in COLOR_SHORTFORMS:
+        for match in re.finditer(
+            rf"(?<![A-Z0-9]){re.escape(token)}(?![A-Z0-9])",
+            text,
+            flags=re.IGNORECASE,
+        ):
+            matches.append((match.start(), match.end(), token.upper()))
+    matches.sort(key=lambda item: item[0])
+    return matches
+
+
+def _dedupe_matches(matches: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+    result: list[tuple[int, int, str]] = []
+    for candidate in sorted(matches, key=lambda x: (x[0], -(x[1]-x[0]))):
+        start, end, _ = candidate
+        if any(not (end <= s or start >= e) for s, e, _ in result):
+            continue
+        result.append(candidate)
+    result.sort(key=lambda x: x[0])
+    return result
+
+
+def _extract_separator_group(
+    text: str,
+    matches: list[tuple[int, int, str]],
+    separator: str,
+    reverse_output: bool = False,
+) -> str:
+    """Extract directly separator-linked colors, preserving slash shortforms.
+
+    For slash, source order is preserved.
+    For plus, latest Fusion convention uses reverse order:
+    WHITE+BLACK -> BLACK+WHITE.
+    """
+    if len(matches) < 2:
+        return ""
+
+    best: list[tuple[int, int, str]] = []
+    sep_pattern = r"\s*" + re.escape(separator) + r"\s*"
+
+    for i, first in enumerate(matches):
+        group = [first]
+        prev_end = first[1]
+        for nxt in matches[i+1:]:
+            between = text[prev_end:nxt[0]]
+            if re.fullmatch(sep_pattern, between):
+                group.append(nxt)
+                prev_end = nxt[1]
+            else:
+                break
+        if len(group) > len(best):
+            best = group
+
+    if len(best) < 2:
+        return ""
+
+    values: list[str] = []
+    for _, _, raw in best:
+        value = raw if raw in COLOR_SHORTFORMS else _normalize_color_name(raw)
+        if value and value not in values:
+            values.append(value)
+
+    if reverse_output:
+        values = list(reversed(values))
+
+    return separator.join(values) if len(values) >= 2 else ""
+
+
+def _extract_loose_plus_pair(
+    text: str,
+    matches: list[tuple[int, int, str]],
+) -> str:
+    """Handle prose such as WHITE COLOR + LOGO PRINTED IN BLACK COLOR.
+
+    The closest color before '+' and first color after '+' form the pair.
+    Latest Fusion convention outputs right+left, e.g. BLACK+WHITE.
+    """
+    plus_positions = [m.start() for m in re.finditer(r"\+", text)]
+    for pos in plus_positions:
+        left = [m for m in matches if m[1] <= pos]
+        right = [m for m in matches if m[0] >= pos + 1]
+        if not left or not right:
+            continue
+        l = left[-1]
+        r = right[0]
+        # Limit to a reasonable local phrase so unrelated distant colors are not joined.
+        if pos - l[1] > 25 or r[0] - pos > 45:
+            continue
+        lv = l[2] if l[2] in COLOR_SHORTFORMS else _normalize_color_name(l[2])
+        rv = r[2] if r[2] in COLOR_SHORTFORMS else _normalize_color_name(r[2])
+        if lv and rv and lv != rv:
+            return f"{rv}+{lv}"
+    return ""
+
+
+# ============================================================
 # SLASH COLOR EXTRACTION
 # ============================================================
 
@@ -679,7 +789,7 @@ def _extract_slash_color_group(
     if len(result) < 2:
         return ""
 
-    return " / ".join(
+    return "/".join(
         result
     )
 
@@ -769,25 +879,32 @@ def extract_color(
     # Find known colors.
     # --------------------------------------------------------
 
-    matches = _find_color_matches(
-        cleaned
-    )
+    matches = _find_color_matches(cleaned)
+    matches.extend(_find_shortform_matches(cleaned))
+    matches = _dedupe_matches(matches)
 
     if not matches:
         return ""
 
-    # --------------------------------------------------------
-    # Highest priority:
-    # slash-separated colors.
-    # --------------------------------------------------------
-
-    slash_value = _extract_slash_color_group(
-        cleaned,
-        matches,
+    # Highest priority: explicit slash chains, including shortforms.
+    slash_value = _extract_separator_group(
+        cleaned, matches, "/", reverse_output=False
     )
-
     if slash_value:
         return slash_value
+
+    # Plus-linked colors use the latest Fusion convention.
+    # WHITE+BLACK -> BLACK+WHITE
+    plus_value = _extract_separator_group(
+        cleaned, matches, "+", reverse_output=True
+    )
+    if plus_value:
+        return plus_value
+
+    # Prose plus form, e.g. WHITE COLOR + LOGO PRINTED IN BLACK COLOR.
+    plus_value = _extract_loose_plus_pair(cleaned, matches)
+    if plus_value:
+        return plus_value
 
     # --------------------------------------------------------
     # Otherwise first meaningful recognized compound/single color.
