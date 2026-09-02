@@ -124,6 +124,7 @@ GENERAL BEHAVIOUR
 """
 
 import io
+import time
 import re
 from pathlib import Path
 from typing import Any
@@ -335,6 +336,118 @@ FALLBACK_COLORS = sorted(
 )
 
 
+
+# ============================================================
+# WORKSHEET EFFECTIVE BOUNDS
+# ============================================================
+
+
+def _worksheet_effective_bounds(ws) -> tuple[int, int]:
+    """
+    Return the last row/column that actually contains a VALUE.
+
+    This deliberately ignores style-only cells. It fixes Excel workbooks where
+    max_row/max_column are inflated by formatting to 1,048,576 rows or 16,384
+    columns.
+    """
+    last_row = 1
+    last_col = 1
+
+    cells = getattr(ws, "_cells", None)
+    if cells:
+        for cell in cells.values():
+            if cell.value is None:
+                continue
+            last_row = max(last_row, cell.row)
+            last_col = max(last_col, cell.column)
+
+        return last_row, last_col
+
+    return max(1, ws.max_row), max(1, ws.max_column)
+
+def _worksheet_last_header_col(ws) -> int:
+    """
+    Last column in row 1 that actually contains a header value.
+
+    This MUST be used instead of ws.max_column for header scans/appends.
+    Excel frequently retains formatting far to the right of real data,
+    causing ws.max_column to become 16384 even for a 10-column workbook.
+    """
+    last_col = 1
+
+    cells = getattr(ws, "_cells", None)
+    if cells:
+        for cell in cells.values():
+            if cell.row == 1 and cell.value is not None:
+                last_col = max(last_col, cell.column)
+        return last_col
+
+    # Conservative fallback.
+    for col in range(1, ws.max_column + 1):
+        if ws.cell(1, col).value is not None:
+            last_col = col
+    return last_col
+
+
+def _worksheet_next_real_column(ws) -> int:
+    """Return the column immediately after the last real header."""
+    return _worksheet_last_header_col(ws) + 1
+
+
+
+
+def _worksheet_meaningful_rows(
+    ws,
+    itemname_column: int | None,
+    iseg2_column: int | None = None,
+) -> list[int]:
+    """
+    Return ONLY rows that have meaningful ITEMNAME or ISEG2NAME data.
+
+    This avoids looping to Excel row 1,048,576 when a workbook contains
+    a stray value/formula at the bottom of the sheet.
+    """
+    wanted_columns = {
+        col for col in (itemname_column, iseg2_column)
+        if col is not None
+    }
+
+    if not wanted_columns:
+        return []
+
+    rows: set[int] = set()
+    cells = getattr(ws, "_cells", None)
+
+    if cells:
+        for cell in cells.values():
+            if cell.row <= 1 or cell.column not in wanted_columns:
+                continue
+
+            value = cell.value
+            if value is None:
+                continue
+
+            if isinstance(value, str) and not value.strip():
+                continue
+
+            rows.add(cell.row)
+
+        return sorted(rows)
+
+    last_row, _ = _worksheet_effective_bounds(ws)
+
+    for row_number in range(2, last_row + 1):
+        for col in wanted_columns:
+            value = ws.cell(row_number, col).value
+            if value is not None and (
+                not isinstance(value, str) or value.strip()
+            ):
+                rows.add(row_number)
+                break
+
+    return sorted(rows)
+
+
 # ============================================================
 # BASIC HELPERS
 # ============================================================
@@ -520,6 +633,40 @@ def _final_color_phrase_regex(phrase: str) -> str:
     return r"[-\s]+".join(words)
 
 
+
+_FINAL_SLASH_COLOR_VOCABULARY = sorted(
+    set(
+        list(FALLBACK_COLORS)
+        + [
+            "MUSTARD", "ECRU", "AUTHENTIC WHITE", "ANTIQUE SILVER",
+            "GUN METAL", "GUNMETAL", "SHINNY SILVER", "SHINY SILVER",
+            "MEDIUM BLUE", "MEDIUM GREEN", "MEDIUM GREY", "MEDIUM GRAY",
+            "MEDIUM PINK", "MEDIUM BROWN", "MEDIUM RED", "DARK NAVY",
+            "LIGHT NAVY", "DARK MAROON", "LIGHT MAROON", "DARK BEIGE",
+            "LIGHT BEIGE", "DARK KHAKI", "LIGHT KHAKI", "DARK OLIVE",
+            "LIGHT OLIVE", "DARK PURPLE", "LIGHT PURPLE", "DARK YELLOW",
+            "LIGHT YELLOW", "DARK ORANGE", "LIGHT ORANGE",
+            "WHT", "BLK", "BLU", "GRN", "GRY", "BRN", "NVY",
+            "YEL", "ORG", "PNK", "PUR", "MAR", "BEG", "CRM",
+            "SLV", "GLD", "COP",
+        ]
+    ),
+    key=len,
+    reverse=True,
+)
+
+_FINAL_SLASH_COLOR_REGEXES = [
+    (
+        color,
+        re.compile(
+            rf"(?<![A-Z0-9]){_final_color_phrase_regex(color)}(?![A-Z0-9])",
+            flags=re.I,
+        ),
+    )
+    for color in _FINAL_SLASH_COLOR_VOCABULARY
+]
+
+
 def _extract_slash_color_chain(itemname: Any) -> str:
     text = normalize_text(itemname)
     if not text:
@@ -530,30 +677,14 @@ def _extract_slash_color_chain(itemname: Any) -> str:
     if "/" not in cleaned:
         return ""
 
-    vocabulary = sorted(
-        set(list(FALLBACK_COLORS) + [
-            "MUSTARD", "ECRU", "AUTHENTIC WHITE", "ANTIQUE SILVER",
-            "GUN METAL", "GUNMETAL", "SHINNY SILVER", "SHINY SILVER",
-            "MEDIUM BLUE", "MEDIUM GREEN", "MEDIUM GREY", "MEDIUM GRAY",
-            "MEDIUM PINK", "MEDIUM BROWN", "MEDIUM RED", "DARK NAVY",
-            "LIGHT NAVY", "DARK MAROON", "LIGHT MAROON", "DARK BEIGE",
-            "LIGHT BEIGE", "DARK KHAKI", "LIGHT KHAKI", "DARK OLIVE",
-            "LIGHT OLIVE", "DARK PURPLE", "LIGHT PURPLE", "DARK YELLOW",
-            "LIGHT YELLOW", "DARK ORANGE", "LIGHT ORANGE",
-            # Color shortforms that must stay exactly as written.
-            "WHT", "BLK", "BLU", "GRN", "GRY", "BRN", "NVY",
-            "YEL", "ORG", "PNK", "PUR", "MAR", "BEG", "CRM",
-            "SLV", "GLD", "COP",
-        ]),
-        key=len,
-        reverse=True,
-    )
-
     candidates = []
-    for color in vocabulary:
-        pattern = rf"(?<![A-Z0-9]){_final_color_phrase_regex(color)}(?![A-Z0-9])"
-        for match in re.finditer(pattern, cleaned, flags=re.I):
-            normalized_color = normalize_text(color).replace("GRAY", "GREY").replace("GUNMETAL", "GUN METAL")
+    for color, pattern in _FINAL_SLASH_COLOR_REGEXES:
+        for match in pattern.finditer(cleaned):
+            normalized_color = (
+                normalize_text(color)
+                .replace("GRAY", "GREY")
+                .replace("GUNMETAL", "GUN METAL")
+            )
             candidates.append((match.start(), match.end(), normalized_color))
 
     candidates.sort(key=lambda item: (item[0], -(item[1] - item[0])))
@@ -912,39 +1043,21 @@ def find_dataframe_column(
     return None
 
 
+
 def worksheet_column_map(ws) -> dict[str, int]:
-    """
-    normalized header -> Excel column number
-
-    Kept for source-column compatibility.
-    """
-
+    """normalized header -> Excel column number."""
     result: dict[str, int] = {}
 
-    for column_number in range(
-        1,
-        ws.max_column + 1,
-    ):
+    last_header_col = _worksheet_last_header_col(ws)
 
-        value = ws.cell(
-            row=1,
-            column=column_number,
-        ).value
-
+    for column_number in range(1, last_header_col + 1):
+        value = ws.cell(row=1, column=column_number).value
         if value is None:
             continue
 
-        normalized = normalize_header(
-            value
-        )
-
-        if (
-            normalized
-            and normalized not in result
-        ):
-            result[
-                normalized
-            ] = column_number
+        normalized = normalize_header(value)
+        if normalized and normalized not in result:
+            result[normalized] = column_number
 
     return result
 
@@ -954,54 +1067,22 @@ def find_worksheet_column(
     canonical_name: str,
 ) -> int | None:
     """
-    Find a worksheet column.
-
-    Fusion target fields are matched dynamically.
-
-    Examples that all resolve to Fusion Size:
-        FUSIONSIZE
-        FUSION SIZE
-        FUSION ITEM SIZE
-        Fusion_Item_Size
-
-    This prevents duplicate columns from being appended when
-    an existing Fusion column uses a different syntax.
+    Find a worksheet column using only real header cells, never ws.max_column.
     """
+    last_header_col = _worksheet_last_header_col(ws)
 
-    if canonical_name.startswith(
-        "Fusion "
-    ):
-
-        for column_number in range(
-            1,
-            ws.max_column + 1,
-        ):
-
-            header = ws.cell(
-                row=1,
-                column=column_number,
-            ).value
-
-            if matches_fusion_header(
-                header,
-                canonical_name,
-            ):
+    if canonical_name.startswith("Fusion "):
+        for column_number in range(1, last_header_col + 1):
+            header = ws.cell(row=1, column=column_number).value
+            if matches_fusion_header(header, canonical_name):
                 return column_number
-
         return None
 
-    current_map = worksheet_column_map(
-        ws
-    )
+    current_map = worksheet_column_map(ws)
 
-    for alias in _canonical_aliases(
-        canonical_name
-    ):
-
+    for alias in _canonical_aliases(canonical_name):
         if alias in current_map:
-            return current_map[
-                alias
-            ]
+            return current_map[alias]
 
     return None
 
@@ -1010,46 +1091,25 @@ def ensure_worksheet_target_columns(
     ws,
 ) -> dict[str, int]:
     """
-    Ensure the 6 CURRENT Fusion columns exist.
+    Ensure the 6 current Fusion columns exist.
 
-    Existing Fusion columns are identified dynamically by
-    FUSION + field keyword, so variant names are reused.
-
-    Fusion Specification is never created here.
+    New columns are appended immediately after the last REAL header instead
+    of ws.max_column, which may be inflated by formatting-only cells.
     """
-
     result: dict[str, int] = {}
 
     for canonical in CANONICAL_TARGET_COLUMNS:
-
-        existing = find_worksheet_column(
-            ws,
-            canonical,
-        )
+        existing = find_worksheet_column(ws, canonical)
 
         if existing is not None:
-
-            result[
-                canonical
-            ] = existing
-
+            result[canonical] = existing
             continue
 
-        new_column = (
-            ws.max_column + 1
-        )
-
-        ws.cell(
-            row=1,
-            column=new_column,
-        ).value = canonical
-
-        result[
-            canonical
-        ] = new_column
+        new_column = _worksheet_next_real_column(ws)
+        ws.cell(row=1, column=new_column).value = canonical
+        result[canonical] = new_column
 
     return result
-
 
 def ensure_dataframe_target_columns(
     df: pd.DataFrame,
@@ -5707,38 +5767,21 @@ BUTTON_ITEM_HINT_HEADERS = {
 }
 
 
+
 def _find_optional_worksheet_column(
     ws,
     accepted_headers: set[str],
 ) -> int | None:
-    """
-    Find an optional source/helper column without creating anything.
+    """Find an optional source/helper column without scanning formatted blanks."""
+    accepted = {normalize_header(value) for value in accepted_headers}
+    last_header_col = _worksheet_last_header_col(ws)
 
-    These columns are READ ONLY. They are used only as hints for category
-    detection and are never modified by the processor.
-    """
-
-    accepted = {
-        normalize_header(value)
-        for value in accepted_headers
-    }
-
-    for column_number in range(
-        1,
-        ws.max_column + 1,
-    ):
-        header = ws.cell(
-            row=1,
-            column=column_number,
-        ).value
-
-        if normalize_header(
-            header
-        ) in accepted:
+    for column_number in range(1, last_header_col + 1):
+        header = ws.cell(row=1, column=column_number).value
+        if normalize_header(header) in accepted:
             return column_number
 
     return None
-
 
 def _find_optional_dataframe_column(
     df: pd.DataFrame,
@@ -7066,49 +7109,23 @@ def extract_button_fields(
         ),
     }
 
+
 def delete_fusion_specification_column(ws) -> bool:
     """
-    Delete every Fusion Specification column from cleaned output.
+    PERFORMANCE-SAFE BEHAVIOUR:
 
-    Different syntax is supported automatically:
-        FUSION SPECIFICATION
-        FUSIONSPECIFICATION
-        FUSION ITEM SPECIFICATION
-        FUSION SPEC
+    Fusion Specification is no longer used by the cleaning engine, but we do
+    NOT physically delete the worksheet column.
+
+    Why:
+    openpyxl's ws.delete_cols() shifts worksheet cells. In source files whose
+    used range reaches Excel row 1,048,576, deleting even one column can become
+    extremely slow and appear to freeze the app.
+
+    The column is therefore preserved unchanged, which also better matches the
+    rule that source/workbook structure should not be rewritten.
     """
-
-    deleted = False
-
-    # Right-to-left so column shifts do not skip another matching column.
-    for col in range(
-        ws.max_column,
-        0,
-        -1,
-    ):
-
-        header = ws.cell(
-            row=1,
-            column=col,
-        ).value
-
-        if matches_fusion_header(
-            header,
-            "Fusion Specification",
-        ):
-
-            ws.delete_cols(
-                col,
-                1,
-            )
-
-            deleted = True
-
-    return deleted
-
-
-# ============================================================
-# UNIVERSAL ISEG2 FALLBACK EXTRACTION
-# ============================================================
+    return False
 
 def _valid_fusion_value(value: Any) -> bool:
     return (
@@ -7334,7 +7351,7 @@ def extract_generic_iseg2_fields(
         "Fusion Others": missing_if_blank(fusion_others),
     }
 
-    return _finalize_extracted_fields(itemname, result)
+    return result
 
 
 
@@ -7361,10 +7378,13 @@ def _reorder_supported_rows_to_top(
 
     supported_count = 0
 
-    for row_number in range(
-        2,
-        ws.max_row + 1,
-    ):
+    meaningful_rows = _worksheet_meaningful_rows(
+        ws,
+        itemname_column=itemname_column,
+        iseg2_column=None,
+    )
+
+    for row_number in meaningful_rows:
         itemname = ws.cell(
             row=row_number,
             column=itemname_column,
@@ -7388,8 +7408,17 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
         of the worksheet. All unsupported rows remain below them and keep
         their original relative order.
     """
-    specification_deleted = delete_fusion_specification_column(ws)
+    print(f"[FUSION PERF] {ws.title}: entering process_worksheet", flush=True)
 
+    _t_stage = time.perf_counter()
+    specification_deleted = delete_fusion_specification_column(ws)
+    print(
+        f"[FUSION PERF] {ws.title}: specification step "
+        f"{time.perf_counter() - _t_stage:.3f}s",
+        flush=True,
+    )
+
+    _t_stage = time.perf_counter()
     itemname_column = find_worksheet_column(
         ws,
         "ITEMNAME",
@@ -7398,6 +7427,13 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
     iseg2_column = find_worksheet_column(
         ws,
         "ISEG2NAME",
+    )
+
+    print(
+        f"[FUSION PERF] {ws.title}: source columns found in "
+        f"{time.perf_counter() - _t_stage:.3f}s "
+        f"| ITEMNAME={itemname_column} ISEG2NAME={iseg2_column}",
+        flush=True,
     )
 
     if itemname_column is None:
@@ -7421,7 +7457,15 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
             "fusion_specification_deleted": specification_deleted,
         }
 
+    _t_stage = time.perf_counter()
     target_columns = ensure_worksheet_target_columns(ws)
+
+    print(
+        f"[FUSION PERF] {ws.title}: target columns ready in "
+        f"{time.perf_counter() - _t_stage:.3f}s "
+        f"| {target_columns}",
+        flush=True,
+    )
 
     stats = {
         field: 0
@@ -7446,14 +7490,45 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
         BUTTON_ITEM_HINT_HEADERS,
     )
 
+    print(
+        f"[FUSION PERF] {ws.title}: optional hint columns ready "
+        f"| category={button_category_column} item={button_item_hint_column}",
+        flush=True,
+    )
+
     # --------------------------------------------------------
     # STEP 1: CLEAN SUPPORTED ROWS IN ORIGINAL POSITIONS
     # --------------------------------------------------------
 
-    for row_number in range(
-        2,
-        ws.max_row + 1,
-    ):
+    # CRITICAL PERFORMANCE FIX:
+    # This workbook can report row 1,048,576 as used because of a stray
+    # bottom-row value/formula. We only need rows with ITEMNAME/ISEG2NAME.
+    meaningful_rows = _worksheet_meaningful_rows(
+        ws,
+        itemname_column=itemname_column,
+        iseg2_column=iseg2_column,
+    )
+
+    meaningful_row_count = len(meaningful_rows)
+    effective_last_row = meaningful_rows[-1] if meaningful_rows else 1
+
+    print(
+        f"[FUSION PERF] {ws.title}: meaningful source rows="
+        f"{meaningful_row_count} | last source row={effective_last_row}",
+        flush=True,
+    )
+
+    _t_rows = time.perf_counter()
+
+    for row_index, row_number in enumerate(meaningful_rows, start=1):
+        if row_index % 250 == 0:
+            print(
+                f"[FUSION PERF] {ws.title}: processed "
+                f"{row_index}/{meaningful_row_count} source rows "
+                f"in {time.perf_counter() - _t_rows:.2f}s",
+                flush=True,
+            )
+
         itemname = ws.cell(
             row_number,
             itemname_column,
@@ -7673,10 +7748,7 @@ def process_worksheet(ws, overwrite_existing: bool = False) -> dict:
 
     return {
         "worksheet": ws.title,
-        "rows_processed": max(
-            0,
-            ws.max_row - 1,
-        ),
+        "rows_processed": meaningful_row_count,
         "thread_rows": thread_rows,
         "zipper_rows": zipper_rows,
         "button_rows": button_rows,
@@ -7708,64 +7780,52 @@ def worksheet_to_dataframe(
     ws,
 ) -> pd.DataFrame:
     """
-    UI preview only.
+    Compact UI preview only.
 
-    Export does NOT rebuild Excel from this DataFrame.
+    The processed workbook itself is preserved for export. The DataFrame
+    deliberately contains only rows with actual values instead of expanding
+    Excel's full 1,048,576-row used range.
     """
+    _, last_col = _worksheet_effective_bounds(ws)
+    last_col = max(last_col, _worksheet_last_header_col(ws))
 
-    rows = list(
-        ws.iter_rows(
-            values_only=True
-        )
-    )
-
-    if not rows:
-        return pd.DataFrame()
-
-    raw_headers = rows[0]
+    raw_headers = [
+        ws.cell(1, column_number).value
+        for column_number in range(1, last_col + 1)
+    ]
 
     headers: list[str] = []
     seen: dict[str, int] = {}
 
-    for index, value in enumerate(
-        raw_headers
-    ):
+    for index, value in enumerate(raw_headers):
+        name = f"Unnamed: {index}" if value is None else str(value)
+        count = seen.get(name, 0)
+        seen[name] = count + 1
+        headers.append(name if count == 0 else f"{name}.{count}")
 
-        if value is None:
-            name = (
-                f"Unnamed: {index}"
-            )
-        else:
-            name = str(
-                value
-            ).strip()
+    cells = getattr(ws, "_cells", None)
+    row_numbers: set[int] = set()
 
-            if not name:
-                name = (
-                    f"Unnamed: {index}"
-                )
+    if cells:
+        for cell in cells.values():
+            if cell.row <= 1 or cell.value is None:
+                continue
+            if isinstance(cell.value, str) and not cell.value.strip():
+                continue
+            row_numbers.add(cell.row)
+    else:
+        last_row, _ = _worksheet_effective_bounds(ws)
+        row_numbers.update(range(2, last_row + 1))
 
-        if name in seen:
-            seen[name] += 1
-            name = (
-                f"{name}.{seen[name]}"
-            )
-        else:
-            seen[name] = 0
+    records = [
+        [
+            ws.cell(row_number, column_number).value
+            for column_number in range(1, last_col + 1)
+        ]
+        for row_number in sorted(row_numbers)
+    ]
 
-        headers.append(
-            name
-        )
-
-    return pd.DataFrame(
-        rows[1:],
-        columns=headers,
-    )
-
-
-# ============================================================
-# FILE HELPERS
-# ============================================================
+    return pd.DataFrame(records, columns=headers)
 
 def _filename(
     file_source: Any,
@@ -8366,15 +8426,19 @@ def _find_dataframe_column_by_name(df: pd.DataFrame, name: Any) -> str | None:
     return None
 
 
+
 def _find_worksheet_column_by_name(ws, name: Any) -> int | None:
     wanted = normalize_header(name)
     if not wanted:
         return None
-    for column_number in range(1, ws.max_column + 1):
+
+    last_header_col = _worksheet_last_header_col(ws)
+
+    for column_number in range(1, last_header_col + 1):
         if normalize_header(ws.cell(1, column_number).value) == wanted:
             return column_number
-    return None
 
+    return None
 
 def _ensure_dataframe_custom_column(df: pd.DataFrame, name: str) -> str:
     existing = _find_dataframe_column_by_name(df, name)
@@ -8384,14 +8448,15 @@ def _ensure_dataframe_custom_column(df: pd.DataFrame, name: str) -> str:
     return name
 
 
+
 def _ensure_worksheet_custom_column(ws, name: str) -> int:
     existing = _find_worksheet_column_by_name(ws, name)
     if existing is not None:
         return existing
-    new_column = ws.max_column + 1
+
+    new_column = _worksheet_next_real_column(ws)
     ws.cell(1, new_column).value = name
     return new_column
-
 
 def _custom_rule_match(source_value: Any, rule: dict[str, Any]) -> tuple[bool, re.Match | None]:
     raw = "" if source_value is None else str(source_value)
@@ -8525,7 +8590,27 @@ def apply_custom_rules(
                 target_col = _ensure_worksheet_custom_column(ws, target_name)
                 overwrite = bool(rule.get("overwrite", False))
 
-                for row_number in range(2, ws.max_row + 1):
+                cells = getattr(ws, "_cells", None)
+
+                if cells:
+                    rule_rows = sorted({
+                        cell.row
+                        for cell in cells.values()
+                        if (
+                            cell.row > 1
+                            and cell.column == source_col
+                            and cell.value is not None
+                            and (
+                                not isinstance(cell.value, str)
+                                or cell.value.strip()
+                            )
+                        )
+                    })
+                else:
+                    effective_last_row, _ = _worksheet_effective_bounds(ws)
+                    rule_rows = range(2, effective_last_row + 1)
+
+                for row_number in rule_rows:
                     source_value = ws.cell(row_number, source_col).value
                     matched, regex_match = _custom_rule_match(source_value, rule)
                     if not matched:
@@ -8586,9 +8671,18 @@ def process_file(
         ".xlsm",
     }:
 
+        _t_file_start = time.perf_counter()
+        print(f"[FUSION PERF] loading workbook: {name}", flush=True)
+
         workbook = load_input_workbook(
             file_source=file_source,
             filename=name,
+        )
+
+        print(
+            f"[FUSION PERF] workbook loaded in {time.perf_counter() - _t_file_start:.2f}s "
+            f"| sheets={len(workbook.sheetnames)}",
+            flush=True,
         )
 
         if not workbook.sheetnames:
@@ -8616,9 +8710,34 @@ def process_file(
 
         for ws in workbook.worksheets:
 
+            _t_sheet = time.perf_counter()
+            _real_rows, _real_cols = _worksheet_effective_bounds(ws)
+
+            _dbg_item_col = find_worksheet_column(ws, "ITEMNAME")
+            _dbg_iseg2_col = find_worksheet_column(ws, "ISEG2NAME")
+            _dbg_rows = _worksheet_meaningful_rows(
+                ws,
+                itemname_column=_dbg_item_col,
+                iseg2_column=_dbg_iseg2_col,
+            )
+
+            print(
+                f"[FUSION PERF] sheet={ws.title!r} "
+                f"excel_max={ws.max_row}x{ws.max_column} "
+                f"value_bounds={_real_rows}x{_real_cols} "
+                f"meaningful_source_rows={len(_dbg_rows)}",
+                flush=True,
+            )
+
             info = process_worksheet(
                 ws,
                 overwrite_existing=False,
+            )
+
+            print(
+                f"[FUSION PERF] sheet={ws.title!r} processed in "
+                f"{time.perf_counter() - _t_sheet:.2f}s",
+                flush=True,
             )
 
             all_sheet_info[
@@ -8649,8 +8768,31 @@ def process_file(
             workbook.sheetnames[0]
         ]
 
+        first_sheet_last_row, first_sheet_last_col = (
+            _worksheet_effective_bounds(first_sheet)
+        )
+
+        first_item_col = find_worksheet_column(first_sheet, "ITEMNAME")
+        first_iseg2_col = find_worksheet_column(first_sheet, "ISEG2NAME")
+        first_meaningful_count = len(
+            _worksheet_meaningful_rows(
+                first_sheet,
+                itemname_column=first_item_col,
+                iseg2_column=first_iseg2_col,
+            )
+        )
+
+        _t_preview = time.perf_counter()
+
         preview_df = worksheet_to_dataframe(
             first_sheet
+        )
+
+        print(
+            f"[FUSION PERF] dataframe materialized in "
+            f"{time.perf_counter() - _t_preview:.2f}s "
+            f"| shape={preview_df.shape}",
+            flush=True,
         )
 
         # Critical:
@@ -8671,32 +8813,23 @@ def process_file(
         diagnostics = {
             "input": {
                 "filename": name,
-                "rows": max(
-                    0,
-                    first_sheet.max_row - 1,
-                ),
-                "columns": first_sheet.max_column,
+                "rows": first_meaningful_count,
+                "columns": first_sheet_last_col,
                 "sheets": list(
                     workbook.sheetnames
                 ),
             },
 
             "output": {
-                "rows": max(
-                    0,
-                    first_sheet.max_row - 1,
-                ),
-                "columns": first_sheet.max_column,
+                "rows": first_meaningful_count,
+                "columns": first_sheet_last_col,
                 "sheets": list(
                     workbook.sheetnames
                 ),
             },
 
             # app.py compatibility
-            "total_rows": max(
-                0,
-                first_sheet.max_row - 1,
-            ),
+            "total_rows": first_meaningful_count,
 
             "thread_rows": total_thread_rows,
 

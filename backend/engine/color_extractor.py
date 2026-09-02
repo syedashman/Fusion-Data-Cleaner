@@ -487,6 +487,34 @@ def _phrase_regex(
     )
 
 
+
+_COMPILED_COLOR_PATTERNS: list[tuple[str, re.Pattern[str]]] | None = None
+
+
+def _get_compiled_color_patterns() -> list[tuple[str, re.Pattern[str]]]:
+    """
+    Compile the full color vocabulary only once.
+
+    Previously every ITEMNAME rebuilt every regex for every known color.
+    On hundreds/thousands of rows that becomes the dominant runtime cost.
+    """
+    global _COMPILED_COLOR_PATTERNS
+
+    if _COMPILED_COLOR_PATTERNS is None:
+        _COMPILED_COLOR_PATTERNS = [
+            (
+                color,
+                re.compile(
+                    rf"(?<![A-Z0-9]){_phrase_regex(color)}(?![A-Z0-9])",
+                    flags=re.IGNORECASE,
+                ),
+            )
+            for color in _SORTED_PATTERNS
+        ]
+
+    return _COMPILED_COLOR_PATTERNS
+
+
 # ============================================================
 # FIND COLOR MATCHES
 # ============================================================
@@ -513,23 +541,9 @@ def _find_color_matches(
         tuple[int, int, str]
     ] = []
 
-    for color in _SORTED_PATTERNS:
+    for color, pattern in _get_compiled_color_patterns():
 
-        phrase_pattern = _phrase_regex(
-            color
-        )
-
-        pattern = (
-            rf"(?<![A-Z0-9])"
-            rf"{phrase_pattern}"
-            rf"(?![A-Z0-9])"
-        )
-
-        for match in re.finditer(
-            pattern,
-            text,
-            flags=re.IGNORECASE,
-        ):
+        for match in pattern.finditer(text):
 
             candidates.append(
                 (
@@ -595,15 +609,26 @@ COLOR_SHORTFORMS = {
 }
 
 
+_COMPILED_SHORTFORM_PATTERNS = [
+    (
+        token,
+        re.compile(
+            rf"(?<![A-Z0-9]){re.escape(token)}(?![A-Z0-9])",
+            flags=re.IGNORECASE,
+        ),
+    )
+    for token in COLOR_SHORTFORMS
+]
+
+
+
 def _find_shortform_matches(text: str) -> list[tuple[int, int, str]]:
     matches: list[tuple[int, int, str]] = []
-    for token in COLOR_SHORTFORMS:
-        for match in re.finditer(
-            rf"(?<![A-Z0-9]){re.escape(token)}(?![A-Z0-9])",
-            text,
-            flags=re.IGNORECASE,
-        ):
+
+    for token, pattern in _COMPILED_SHORTFORM_PATTERNS:
+        for match in pattern.finditer(text):
             matches.append((match.start(), match.end(), token.upper()))
+
     matches.sort(key=lambda item: item[0])
     return matches
 

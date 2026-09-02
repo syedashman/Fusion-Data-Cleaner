@@ -1,4 +1,5 @@
 import re
+import time
 import html
 import textwrap
 import json
@@ -1222,7 +1223,7 @@ if st.session_state.active_page == "Dashboard":
     with header_left:
         st.markdown(
             """
-            <div class="dashboard-welcome">Welcome back! 👋</div>
+            <div class="dashboard-welcome">Welcome back! </div>
             <div class="dashboard-title">Dashboard</div>
             <div class="dashboard-subtitle">
                 Monitor your data cleaning activity and manage the Fusion workflow.
@@ -1563,16 +1564,28 @@ elif st.session_state.active_page == "Processing":
 
                 status = st.empty()
 
-                status.info("Loading uploaded Excel file...")
+                status.info("Scanning ITEMNAME rows and applying cleaning rules...")
                 progress.progress(15)
 
                 # IMPORTANT:
                 # Streamlit UploadedFile is file-like.
                 # process_file loads it without modifying it.
 
+                _process_started = time.perf_counter()
+                print(
+                    f"[APP PERF] starting process_file for {file.name}",
+                    flush=True,
+                )
+
                 processed_df, diagnostics = process_file(
                     file_source=file,
                     filename=file.name,
+                )
+
+                print(
+                    f"[APP PERF] process_file finished in "
+                    f"{time.perf_counter() - _process_started:.2f}s",
+                    flush=True,
                 )
 
                 custom_rules = load_custom_rules()
@@ -1602,10 +1615,19 @@ elif st.session_state.active_page == "Processing":
                 # EXPORT
                 # ------------------------------------------------
 
+                _export_started = time.perf_counter()
+                status.info("Writing cleaned Excel file...")
+
                 export_data_path = export_dataframe(
                     df=processed_df,
                     output_path=output_path,
                     diagnostics=diagnostics,
+                )
+
+                print(
+                    f"[APP PERF] export finished in "
+                    f"{time.perf_counter() - _export_started:.2f}s",
+                    flush=True,
                 )
 
                 # ------------------------------------------------
